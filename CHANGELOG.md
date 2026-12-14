@@ -111,9 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Core dependencies
 - Development environment configuration
 
-[v1.7.5]: https://github.com/twardoch/twat-genai/compare/v1.7.3...v1.7.5
-[v1.7.3]: https://github.com/twardoch/twat-genai/compare/v1.6.2...v1.7.3
-[v1.6.2]: https://github.com/twardoch/twat-genai/compare/v1.6.1...v1.6.2
-[v1.6.1]: https://github.com/twardoch/twat-genai/compare/v1.6.0...v1.6.1
+[v1.0.0]: https://github.com/twardoch/twat-genai/releases/tag/v1.0.0
 [v1.6.0]: https://github.com/twardoch/twat-genai/compare/v1.0.0...v1.6.0
-[v1.0.0]: https://github.com/twardoch/twat-genai/releases/tag/v1.0.0 
+[v1.6.1]: https://github.com/twardoch/twat-genai/compare/v1.6.0...v1.6.1
+[v1.6.2]: https://github.com/twardoch/twat-genai/compare/v1.6.1...v1.6.2
+[v1.7.3]: https://github.com/twardoch/twat-genai/compare/v1.6.2...v1.7.3
+[v1.7.5]: https://github.com/twardoch/twat-genai/compare/v1.7.3...v1.7.5

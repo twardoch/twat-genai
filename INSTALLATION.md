@@ -15,10 +15,11 @@ pip install twat-genai
 Download the latest binary from the [releases page](https://github.com/twardoch/twat-genai/releases):
 
 - **Linux**: `twat-genai-Linux`
-- **macOS**: `twat-genai-macOS` 
+- **macOS**: `twat-genai-macOS`
 - **Windows**: `twat-genai-Windows.exe`
 
 Make the binary executable (Linux/macOS):
+
 ```bash
 chmod +x twat-genai-Linux
 ./twat-genai-Linux --help
@@ -68,6 +69,7 @@ export FAL_KEY="your-fal-api-key"
 ```
 
 Or create a `.env` file:
+
 ```
 FAL_KEY=your-fal-api-key
 ```
@@ -81,6 +83,7 @@ twat-genai --help
 ```
 
 For development installation:
+
 ```bash
 python -m twat_genai --help
 ```
@@ -90,8 +93,8 @@ python -m twat_genai --help
 ### Common Issues
 
 1. **Import errors**: Ensure all dependencies are installed with `pip install -e ".[all]"`
-2. **FAL API errors**: Verify your API key is set correctly
-3. **Version conflicts**: Use a virtual environment to avoid conflicts
+1. **FAL API errors**: Verify your API key is set correctly
+1. **Version conflicts**: Use a virtual environment to avoid conflicts
 
 ### Getting Help
 

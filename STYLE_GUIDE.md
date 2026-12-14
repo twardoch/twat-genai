@@ -3,7 +3,7 @@
 A reference for contributors and users that explains the generative-AI concepts,
 provider choices, and code conventions used in this library.
 
----
+______________________________________________________________________
 
 ## What is generative AI (for image work)?
 
@@ -19,7 +19,7 @@ image guided by structural cues.
 **twat-genai** wraps several cloud providers that host these models so you don't
 need a GPU, a model file, or deep ML knowledge — just an API key and a prompt.
 
----
+______________________________________________________________________
 
 ## Providers
 
@@ -43,7 +43,7 @@ LoRA application.
 **When to use:** This is the default for all image-generation CLI commands
 (`text`, `image`, `canny`, `depth`, `upscale`, `outpaint`).
 
----
+______________________________________________________________________
 
 ### Chutes — video and specialist image work
 
@@ -61,12 +61,12 @@ first-last-frame-to-video (WAN).
 
 **When to use:** When you need video output or the HiDream editing model.
 
----
+______________________________________________________________________
 
 ### OpenAI-compatible — quote-card and general image generation
 
 **What it is:** Any HTTP endpoint that speaks the OpenAI `/images/generations`
-format.  The default points at `api.openai.com`; set `CLIPROXY_API_ENDPOINT`
+format. The default points at `api.openai.com`; set `CLIPROXY_API_ENDPOINT`
 to point at any compatible service.
 
 **What it can do:** Text-to-image (and basic image editing via the generations
@@ -79,7 +79,7 @@ endpoint), with configurable size and output format.
 **When to use:** When you need DALL·E 3 / GPT Image-2 output, or you are
 routing through a cost-management proxy.
 
----
+______________________________________________________________________
 
 ### Gemini / Nano Banana — style-transfer and creative transforms
 
@@ -98,20 +98,20 @@ API), which understands both text instructions and inline image data.
 **When to use:** Open-ended creative editing that doesn't fit fixed operation
 categories (upscale, canny, etc.).
 
----
+______________________________________________________________________
 
 ## Operations (what each does)
 
-| Operation | CLI command | Description |
-|-----------|-------------|-------------|
-| Text-to-image (TTI) | `text` | Generate a brand-new image from a text prompt only. |
-| Image-to-image (I2I) | `image` | Restyle or vary an existing image, guided by a prompt. The `--strength` parameter controls how much the original is changed (0 = keep original, 1 = ignore it). |
-| Canny edge | `canny` | Extract the edge lines from an input image and use them as a structural guide while generating new content. Good for turning sketches into photos. |
-| Depth | `depth` | Extract a depth map and use it as a 3-D layout guide. Keeps spatial composition while changing style. |
-| Upscale | `upscale` | Enlarge a low-resolution image while adding realistic detail. Eight specialist models are available via `--tool`. |
-| Outpaint | `outpaint` | Extend an image's canvas in any direction. The model invents new content that blends with the original. |
+| Operation            | CLI command | Description                                                                                                                                                     |
+| -------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text-to-image (TTI)  | `text`      | Generate a brand-new image from a text prompt only.                                                                                                             |
+| Image-to-image (I2I) | `image`     | Restyle or vary an existing image, guided by a prompt. The `--strength` parameter controls how much the original is changed (0 = keep original, 1 = ignore it). |
+| Canny edge           | `canny`     | Extract the edge lines from an input image and use them as a structural guide while generating new content. Good for turning sketches into photos.              |
+| Depth                | `depth`     | Extract a depth map and use it as a 3-D layout guide. Keeps spatial composition while changing style.                                                           |
+| Upscale              | `upscale`   | Enlarge a low-resolution image while adding realistic detail. Eight specialist models are available via `--tool`.                                               |
+| Outpaint             | `outpaint`  | Extend an image's canvas in any direction. The model invents new content that blends with the original.                                                         |
 
----
+______________________________________________________________________
 
 ## LoRA (Low-Rank Adaptation)
 
@@ -127,32 +127,32 @@ Think of it as a style preset layered on top of the model.
 
 Scale is a float in `[0.0, 1.0]` controlling LoRA influence.
 
----
+______________________________________________________________________
 
 ## Prompt syntax
 
 `twat-genai` inherits the twat prompt expander, which supports:
 
-| Syntax | Meaning | Example |
-|--------|---------|---------|
-| `{a,b,c}` | Permutation — generates one image per option | `"a {red,blue} car"` → 2 images |
-| `a; b` | Semicolon-separated prompts | generates one image per segment |
-| Plain string | Single prompt | one image |
+| Syntax       | Meaning                                      | Example                         |
+| ------------ | -------------------------------------------- | ------------------------------- |
+| `{a,b,c}`    | Permutation — generates one image per option | `"a {red,blue} car"` → 2 images |
+| `a; b`       | Semicolon-separated prompts                  | generates one image per segment |
+| Plain string | Single prompt                                | one image                       |
 
----
+______________________________________________________________________
 
 ## Image size presets
 
-| Preset | Dimensions |
-|--------|-----------|
-| `SQ` | 1024 × 1024 (square) |
-| `HD` | 1280 × 720 (landscape 16:9) |
-| `P` | 720 × 1280 (portrait 9:16) |
-| `WIDE` | 1440 × 768 (ultra-wide) |
+| Preset | Dimensions                  |
+| ------ | --------------------------- |
+| `SQ`   | 1024 × 1024 (square)        |
+| `HD`   | 1280 × 720 (landscape 16:9) |
+| `P`    | 720 × 1280 (portrait 9:16)  |
+| `WIDE` | 1440 × 768 (ultra-wide)     |
 
 Custom sizes: `--image_size 1920,1080` (comma-separated, no spaces).
 
----
+______________________________________________________________________
 
 ## Code conventions
 
@@ -189,7 +189,7 @@ Custom sizes: `--image_size 1920,1080` (comma-separated, no spaces).
 
 1. Create `src/twat_genai/engines/<provider>/client.py` with a class that
    accepts an injectable `httpx.Client` (for testability).
-2. Re-export from `src/twat_genai/engines/<provider>/__init__.py`.
-3. Add the class to `src/twat_genai/__init__.py` exports and `__all__`.
-4. Add an `EngineConfig`-compatible method or integrate into `TwatGenAiCLI`.
-5. Write tests with fully mocked HTTP transport.
+1. Re-export from `src/twat_genai/engines/<provider>/__init__.py`.
+1. Add the class to `src/twat_genai/__init__.py` exports and `__all__`.
+1. Add an `EngineConfig`-compatible method or integrate into `TwatGenAiCLI`.
+1. Write tests with fully mocked HTTP transport.

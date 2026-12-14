@@ -5,23 +5,25 @@ Thank you for your interest in contributing to twat-genai! This document provide
 ## Development Setup
 
 1. **Clone the repository**:
+
    ```bash
    git clone https://github.com/twardoch/twat-genai.git
    cd twat-genai
    ```
 
-2. **Set up development environment**:
+1. **Set up development environment**:
+
    ```bash
    # Install UV (if not already installed)
    pip install uv
-   
+
    # Create virtual environment
    uv venv
    source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-   
+
    # Install package in development mode
    uv pip install -e ".[all]"
-   
+
    # Install development dependencies
    uv pip install pytest pytest-cov pytest-asyncio pytest-mock ruff mypy
    ```
@@ -31,16 +33,19 @@ Thank you for your interest in contributing to twat-genai! This document provide
 We provide convenient scripts for common development tasks:
 
 ### Building
+
 ```bash
 ./scripts/build.sh
 ```
 
 ### Testing
+
 ```bash
 ./scripts/test.sh
 ```
 
 ### Releasing
+
 ```bash
 ./scripts/release.sh v1.0.0
 ```
@@ -48,6 +53,7 @@ We provide convenient scripts for common development tasks:
 ## Code Quality
 
 ### Linting and Formatting
+
 We use `ruff` for both linting and formatting:
 
 ```bash
@@ -59,6 +65,7 @@ ruff format src/twat_genai tests
 ```
 
 ### Type Checking
+
 We use `mypy` for type checking:
 
 ```bash
@@ -66,6 +73,7 @@ mypy src/twat_genai tests
 ```
 
 ### Testing
+
 Run the test suite:
 
 ```bash
@@ -79,14 +87,14 @@ python -m pytest --cov=src/twat_genai --cov-report=html tests/
 ## Git Workflow
 
 1. **Fork the repository** on GitHub
-2. **Create a feature branch** from `main`:
+1. **Create a feature branch** from `main`:
    ```bash
    git checkout -b feature/your-feature-name
    ```
-3. **Make your changes** following the code style guidelines
-4. **Run tests** to ensure everything works
-5. **Commit your changes** with descriptive messages
-6. **Push to your fork** and create a pull request
+1. **Make your changes** following the code style guidelines
+1. **Run tests** to ensure everything works
+1. **Commit your changes** with descriptive messages
+1. **Push to your fork** and create a pull request
 
 ## Commit Messages
 
@@ -105,13 +113,13 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/) format:
 Releases are automated through GitHub Actions when you push a git tag:
 
 1. **Ensure all tests pass**
-2. **Update version** (handled automatically by git tags)
-3. **Create and push tag**:
+1. **Update version** (handled automatically by git tags)
+1. **Create and push tag**:
    ```bash
    git tag v1.0.0
    git push origin v1.0.0
    ```
-4. **GitHub Actions will**:
+1. **GitHub Actions will**:
    - Run tests on multiple Python versions
    - Build multiplatform executables
    - Create GitHub release with binaries
@@ -153,11 +161,11 @@ Version is automatically determined from git tags using `hatch-vcs`.
 ## Pull Request Process
 
 1. **Ensure all tests pass**
-2. **Update documentation** if needed
-3. **Add a clear description** of changes
-4. **Link to any related issues**
-5. **Wait for review** from maintainers
-6. **Address feedback** if requested
+1. **Update documentation** if needed
+1. **Add a clear description** of changes
+1. **Link to any related issues**
+1. **Wait for review** from maintainers
+1. **Address feedback** if requested
 
 ## Questions?
 
