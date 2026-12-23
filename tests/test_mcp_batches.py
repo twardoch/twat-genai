@@ -55,18 +55,23 @@ def test_failed_output_is_not_saved_as_a_result(child: Mock) -> None:
         query("higgsfield", "t2i:J")
 
 
-def test_flow_when_one_tile_failed_then_download_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("extra", [[], [{"status": "failed", "reason": "policy"}]])
+def test_flow_when_tiles_failed_then_download_the_finished_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[dict]
+) -> None:
     saved = tmp_path / "tile.png"
     saved.write_bytes(PNG)
     download = Mock(return_value=saved)
     monkeypatch.setattr(_flow, "download", download)
-    data = {"items": [{"id": "a", "project": "p", "status": "failed"}, {"id": "b", "status": "completed"}]}
-    ids = _flow.tiles(data, "2k", None)
-    request = MediaRequest("t2i", "cat", output=tmp_path / "x", params={"engine": "oc", "count": 2})
+    rows = [{"id": "a", "status": "failed"}, {"id": "b", "project": "p", "status": "completed"}, *extra]
+    data = {"items": rows}
+    params = {"engine": "oc", "count": len(rows), "download_resolution": "2k"}
+    request = MediaRequest("t2i", "cat", output=tmp_path / "x", params=params)
+    ids = TobyFlowBackend().ids(data, request)
     result = TobyFlowBackend()._collect(request, ids, None, data)
     download.assert_called_once()
     assert download.call_args.args[:3] == ("b", "2k", "p")
-    assert len(result.files) == 1 and result.job_id is None and "oc:a" in str(result.raw["failures"])
+    assert len(result.files) == 1 and result.job_id is None and "'id': 'a'" in str(result.raw["failures"])
 
 
 @pytest.mark.parametrize(
@@ -86,6 +91,7 @@ def test_preparation_when_text_describes_the_input_then_accept(extra: dict) -> N
     "extra",
     [
         {"message": "Failed!"},
+        {"content": [{"type": "text", "text": "**Failed**  \n"}]},
         {"errorDescription": "Upload failed"},
         {"content": [{"type": "text", "text": "UNAUTHORIZED.401"}]},
         {"tags": [{"success": False}]},
@@ -124,6 +130,7 @@ OTHER = {"status": "completed", "url": "https://media.test/other.png"}
     ("ids", "data"),
     [
         (["a"], {"tasks": [{"job_id": "a", "status": "running"}], "results": [{"job_id": "c", **DONE}]}),
+        (["a"], {"tasks": [{"job_id": "a", "status": "running"}], "results": [{"id": "c", **DONE}]}),
         (["a", "b"], {"results": [{"job_id": "a", **DONE}, {"job_id": "c", **OTHER}]}),
     ],
 )

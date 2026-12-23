@@ -62,7 +62,7 @@ def _verdict(text: str, find: Callable[[str], object]) -> bool:
     """A single word is a verdict only on its own: file names, links and IDs may contain "error"."""
     text = text.strip()
     if " " not in text:
-        text, find = text.strip(".!:"), REFUSAL.fullmatch
+        text, find = re.sub(r"^\W+|\W+$", "", text), REFUSAL.fullmatch
     return bool(SIGNED_OUT.search(text) or find(text))
 
 
@@ -226,6 +226,12 @@ def media(data: Data) -> list[str]:
             elif isinstance(item, str) and _io.is_url(item):
                 result.append(item)
     return list(dict.fromkeys(result or _io.media_items(data)))
+
+
+def unfinished(data: Data) -> bool:
+    """Find a listed job that still runs, even beside finished output."""
+    rows = [row for key in JOB_GROUPS for row in (data[key] if isinstance(data.get(key), list) else [data.get(key)])]
+    return any(isinstance(row, dict) and status(row, COMPLETED).outcome == "running" for row in rows)
 
 
 class Status(NamedTuple):

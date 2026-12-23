@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 
 from twat_genai.backends import _http, _io
 from twat_genai.backends._mcp import Data, run
+from twat_genai.backends._mcp_results import refused
 from twat_genai.backends.base import BackendError, MediaRequest
 
 
@@ -73,6 +74,8 @@ def image(request: MediaRequest, params: Data, refs: list[str], count: int) -> l
 def tiles(data: Data, size: str, profile: str | None) -> list[str]:
     result = []
     rows = [row for row in data.get("items", []) if isinstance(row, dict) and row.get("id")]
+    # A failed tile has nothing to download. Its status row still reports the failure.
+    rows = [row for row in rows if not refused(row)]
     project = next((row["project"] for row in rows if row.get("project")), "")
     for row in rows:
         meta = urlencode(

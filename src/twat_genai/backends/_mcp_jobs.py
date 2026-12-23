@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from twat_genai.backends import _http, _io
-from twat_genai.backends._mcp_results import Data, Status, job_ids, media, states_of
+from twat_genai.backends._mcp_results import Data, Status, job_ids, media, states_of, unfinished
 from twat_genai.backends._secrets import compact, redact
 from twat_genai.backends.base import BackendError, MediaRequest, MediaResult, Operation
 
@@ -105,6 +105,7 @@ def collect(
         # A finished reply needs no second look if it is one report and covers every job.
         settled = (
             "reports" not in data
+            and not unfinished(data)
             and any(s.outcome == "completed" for s in initial)
             and (len(ids) < 2 or complete)
             and all(set(job_ids(s.body, fallback=False)) <= set(ids) for s in initial)
