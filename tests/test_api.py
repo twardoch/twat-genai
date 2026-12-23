@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -47,6 +49,26 @@ def test_registry_when_class_is_imported_then_table_matches_it(name, wire, monke
         wire.handler = lambda request: httpx.Response(200, json=[{"title": "test"}])
     if name == "pollinations":
         wire.handler = lambda request: httpx.Response(200, json=[{"name": "flux", "output_modalities": ["image"]}])
+    catalogues = {
+        "heygen": {"styles": [{"style_id": "demo"}]},
+        "higgsfield": {"items": [{"id": "demo", "output_type": "image"}]},
+        "kling": {"ok": True, "body": {"availableModels": {"text_to_image": {"models": [{"model": "demo"}]}}}},
+        "magnific": {"models": [{"slug": "demo"}]},
+        "pika": [{"name": "create-image", "parameters": [{"name": "model", "choices": ["demo"]}]}],
+        "pika-api": [{"name": "media-submit-demo", "path": "/v1/media/demo/text-to-image"}],
+        "pixverse": {"models": ["demo"]},
+        "pollo": {"models": [{"id": "demo"}]},
+        "pollo-cli": {"models": [{"id": "demo"}]},
+        "runway": {"availableModels": ["demo"]},
+        "tobyflow": {"provider_models": [{"value": "demo", "provider": "flow", "media_type": "image"}]},
+    }
+    if name in catalogues:
+        monkeypatch.setenv("TOBYFLOW_MCP_KEY", "test-token")
+        monkeypatch.setattr("shutil.which", lambda exe: exe)
+        monkeypatch.setattr(
+            subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, json.dumps(catalogues[name]), "")
+        )
+        assert list_models(name)[0]["id"].startswith("demo")
     backend, spec = get_backend(name), registry.BACKENDS[name]
     assert (backend.name, backend.route, backend.operations) == (name, spec.route, spec.operations)
     assert all(model["id"] for model in backend.models()), "every model needs an id"

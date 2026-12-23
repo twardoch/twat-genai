@@ -15,6 +15,9 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Added
 
+- Account backends for Higgsfield, Kling, Magnific, HeyGen, Pika, Pollo, PixVerse, Runway and TobyFlow. Pika API has separate billing. Pollo also supports its native CLI.
+- `service SERVICE tools|schema|run` and `twat-genai-service` expose specialist MCP tools. A real run checks the schema and invokes the exact named tool once. Dry runs skip discovery and uploads.
+- Resumable account jobs retain their operation and retrieval settings. Polling timeouts return an ID without files. Download errors report the ID for recovery with `query`.
 - `generate()`, `list_models()`, `query()`, `list_backends()` and `get_backend()`, with `MediaRequest`, `MediaResult` and `BackendError`. Importing the package loads no backend and no provider SDK.
 - CLI verbs `generate OPERATION`, `backends`, `models BACKEND`, `query BACKEND JOB_ID` and `version`, each also a `twat-genai-VERB` script. Results are printed as JSON.
 - `dry_run` for every backend: validates and shows the payload without a key, an upload or a submission.
@@ -26,6 +29,8 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Changed
 
+- Every entry point uses the twat 3.0.0 launcher. Numeric-looking text stays text. Use full flag names. Unknown or repeated options and invalid booleans exit with status 2. Help anywhere before the argument separator prevents dispatch.
+- Shared output checks reject input aliases and dangling symlinks. Service JSON uses atomic publication. Paid media keeps its own staging and collision handling so a late name conflict does not require another download.
 - `query` checks once and saves completed media, including data URIs, with the same `output` and `overwrite` options as `generate`. It defaults to the current directory. New fal job IDs include the operation. Legacy IDs remain readable.
 - The CLI accepts backend options in a single `--params` JSON object. Unknown flags and invalid booleans stop generation before submission. Python retains `**params`.
 - fal requires a non-empty prompt even when the endpoint ignores it, including upscalers.
@@ -59,9 +64,11 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - The `filename_prefix`, `filename_suffix` and output subdirectory options. Choose a file or directory with `output`.
 - The `*_metadata.json` files next to fal images. fal generation now includes `job_ids`, `endpoint` and the compacted submitted `payload` alongside provider results in `MediaResult.raw`.
 - Implicit `.env` loading. Export the keys, or run `uv run --env-file .env twat-genai …`.
-- Dependencies `twat`, `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
+- Direct dependency on `fire` and dependencies `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
 
 ### Verification
+
+- After the account backends and host launcher migration, 675 offline tests passed with 92% coverage. Mocked commands and HTTP covered every supported operation, exact service dispatch, uploads, credit checks, timeouts and recovery after failed downloads. Ruff lint, formatting and strict mypy passed. Live account access was excluded.
 
 - The shared backend review added offline regressions for redirects, key handling, paid submissions, resumable jobs, transfer limits, output protection, Fire options and child processes. All 281 tests passed with 97% coverage. Ruff lint, formatting and strict mypy passed.
 - After adding the seven API backends, 415 offline tests passed with 96% coverage. The suite exercised mocked provider traffic, multipart edits, relighting, polling timeouts and one-shot job lookups. Ruff lint, formatting and strict mypy passed.

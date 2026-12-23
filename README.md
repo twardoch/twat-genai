@@ -16,9 +16,9 @@ uv pip install "twat-genai[fal]"   # plus fal uploads, upscaling and outpainting
 uv pip install "twat-genai[all]"   # everything
 ```
 
-Python 3.12 or newer. Set the key of each provider you use:
+Python 3.12 or newer. Set the key or sign in to the command-line tool for each provider you use. Install account tools separately and put them on your PATH.
 
-| Backend | Operations | Key |
+| Backend | Operations | Key or executable |
 | --- | --- | --- |
 | `arliai` | `t2i` `i2i` | `ARLIAI_API_KEY` or `ARLIAI_API_TOKEN` |
 | `chutes` | `t2i` `i2i` `t2v` `i2v` | `CHUTES_API_KEY` or `CHUTES_API_TOKEN` |
@@ -31,6 +31,17 @@ Python 3.12 or newer. Set the key of each provider you use:
 | `quotio-gpt` | `t2i` `i2i` | `QUOTIO_API_KEY` |
 | `quotio-grok` | `t2i` `i2i` `t2v` `i2v` | `QUOTIO_API_KEY` |
 | `quotio-nano` | `t2i` `i2i` | `QUOTIO_API_KEY` |
+| `heygen` | `t2v` `i2v` | `mcx-heygen` |
+| `higgsfield` | `t2i` `i2i` `t2v` `i2v` | `mcx-higgsfield` |
+| `kling` | `t2i` `i2i` `t2v` `i2v` | `kling login` |
+| `magnific` | `t2i` `i2i` `t2v` `i2v` | `mcx-magnific` |
+| `pika` | `t2i` `i2i` `t2v` `i2v` | `mcx-pika2` (plan credits) |
+| `pika-api` | `t2i` `i2i` `t2v` `i2v` | `mcx-pika-api` (separate API billing) |
+| `pixverse` | `t2i` `i2i` `t2v` `i2v` | `pixverse auth login` |
+| `pollo` | `t2i` `i2i` `t2v` `i2v` | `mcx-pollo` |
+| `pollo-cli` | `t2i` `i2i` `t2v` `i2v` | `pollo auth login` |
+| `runway` | `t2i` `i2i` `t2v` `i2v` | `mcx-runway2` |
+| `tobyflow` | `t2i` `i2i` | `mcx-tobyflow` with `TOBYFLOW_MCP_AUTH` or `TOBYFLOW_MCP_KEY` |
 
 The operations are text to image, image to image, text to video and image to video.
 
@@ -61,7 +72,7 @@ twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,las
 | `--verbose` | Log debug messages to stderr |
 | `--params` | Backend parameters as one JSON object, e.g. `'{"seed":7,"quality":"high"}'` |
 
-Unknown flags stop the command before submission. Put backend options only in `--params`. Use JSON booleans such as `false` without quotes. Built-in boolean flags accept a bare flag for true, or `true` and `false` in any letter case. Python callers still pass backend options as keyword arguments.
+Use full option names. Unknown or repeated flags stop the command before submission. `--help` anywhere before `--` prints help without dispatching. Put backend options only in `--params`. Use JSON booleans such as `false` without quotes. Built-in boolean flags accept a bare flag for true, or `true` and `false` in any letter case. Python callers still pass backend options as keyword arguments.
 
 Gemini's `relight` mode labels the first image as the subject and the second as the lighting reference. It defaults to Flash 3.1, `quality="4K"`, `aspect="9:16"` and `thinking="MINIMAL"`. Supply a prompt as usual. Python callers can use `RELIGHT_PROMPT` from `twat_genai.backends.gemini` for the portrait preset. OpenAI edits default to `gpt-image-1` and accept an optional `mask`.
 
@@ -82,6 +93,34 @@ An explicit output that points to an input stops generation before submission, e
 URL downloads are limited to 100 MiB per input and 4 GiB per result. Each network read can wait up to 60 seconds. A download that keeps making progress has no overall time limit.
 
 Ctrl-C reports known job IDs and the URLs of finished results still to save. Keep these links private. Signed URLs stay intact except for known API keys of at least eight characters.
+
+## Account commands
+
+`backends` and `generate --dry_run` start no child process. A preview shows local arguments before uploads and live discovery. For example, Pika API previews a model endpoint and a provisional image field. `models` asks the signed-in account which models it offers.
+
+```bash
+twat-genai generate t2i --backend higgsfield --prompt "morning light" --params '{"wait":false}' --dry_run
+twat-genai generate i2v --backend pixverse --images first.png,last.png --prompt "sunset" --params '{"mode":"transition"}' --dry_run
+twat-genai query higgsfield 't2i:JOB_ID' --output results
+```
+
+Set `wait` to `false` in `--params` to return the ID after submission. By default the polling budget is 900 seconds. Set `timeout` in seconds to change it. Zero checks once. Keep the **entire** returned ID, including any operation, commas or query string. Quote it in the shell. A failed submission with an unknown outcome needs an account check before you try again.
+
+- Pika can return a quote and request ID in `raw`. It never approves a quote automatically. For a custom Pollo MCP model, also pass `brand` in `--params`.
+- For PixVerse `extend` or `upscale`, use `t2v` with `mode` and `video` in `--params`. A prompt is still required.
+- TobyFlow uses the online Chrome runner selected by `TOBYFLOW_RUNNER` or `runner`. Set `TOBYFLOW_DOWNLOADS` if Chrome saves outside Downloads. Flow generates at 2K. Its default 4K download and optional 8K download use `opencli vexy-flow` in the same signed-in project. Choose `"upscale_engine":"tf"` for TobyFlow browser delivery or `"download_resolution":"2k"` for the original size. To generate through OpenCLI, set `"engine":"oc"`. Only `"yes":true` passes its credit approval flag.
+
+### Specialist MCP tools
+
+```bash
+twat-genai service heygen tools
+twat-genai service heygen schema heygen--list-avatar-groups
+twat-genai service heygen run heygen--list-voices --params '{}' --dry_run
+```
+
+**`run` can spend credits.** Copy the exact name from `tools`. A dry run only prints the command. A real run checks the live schema, calls the named tool once and prints its JSON response. `--params` accepts a JSON object or a UTF-8 JSON file. `--save_response PATH` saves the JSON to a new file.
+
+Service names map directly to `mcx-SERVICE`. Choose `heygen`, `higgsfield`, `magnific`, `pika`, `pika2`, `pika-api`, `pollo`, `runway` or `runway2`. The generation backends use the `pika2` and `runway2` connections.
 
 ## Python
 

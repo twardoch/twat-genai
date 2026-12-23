@@ -33,6 +33,10 @@ KEYS = (
     "CHUTES_API_KEY",
     "CHUTES_API_TOKEN",
     "TWAT_GENAI_LORA_LIB",
+    "TOBYFLOW_MCP_AUTH",
+    "TOBYFLOW_MCP_KEY",
+    "TOBYFLOW_RUNNER",
+    "TOBYFLOW_DOWNLOADS",
 )
 Handler = Callable[[httpx.Request], httpx.Response]
 

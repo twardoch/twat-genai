@@ -18,10 +18,10 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-  "fire>=0.7.0",
   "httpx>=0.28.1",
   "loguru>=0.7.3",
   "python-slugify>=8.0.4",
+  "twat>=3.0.0",
 ]
 
 [[project.authors]]
@@ -54,6 +54,7 @@ twat-genai-generate = "twat_genai.__main__:cmd_generate"
 twat-genai-backends = "twat_genai.__main__:cmd_backends"
 twat-genai-models = "twat_genai.__main__:cmd_models"
 twat-genai-query = "twat_genai.__main__:cmd_query"
+twat-genai-service = "twat_genai.__main__:cmd_service"
 twat-genai-version = "twat_genai.__main__:cmd_version"
 
 [project.entry-points."twat.plugins"]

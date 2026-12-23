@@ -18,6 +18,7 @@ from typing import Any, BinaryIO
 import httpx
 from loguru import logger
 from slugify import slugify
+from twat.common.files import check_output
 
 from twat_genai.backends import _http
 from twat_genai.backends._secrets import compact, is_url, redact
@@ -76,13 +77,6 @@ def output_path(request: MediaRequest, suffix: str, *, index: int = 1, count: in
     return target.with_stem(f"{target.stem}-{index}") if count > 1 else target
 
 
-def check_existing(target: Path | None, overwrite: bool) -> None:
-    """Reject an existing explicit output before contacting a provider."""
-    if target and target.is_file() and not overwrite:
-        msg = f"Output exists: {target}. Choose another path or allow overwriting"
-        raise BackendError(msg)
-
-
 def _local_files(value: object) -> Iterator[Path]:
     """Find existing files even in nested provider options, ignoring URLs and non-path text."""
     if isinstance(value, Mapping):
@@ -99,24 +93,28 @@ def _local_files(value: object) -> Iterator[Path]:
             return  # Arbitrary text can be too long for a filename or start with an unknown ~user.
 
 
-def _aliases_input(request: MediaRequest, target: Path) -> bool:
-    """Compare file identities, including hard links and case-insensitive aliases."""
-    if not target.is_file():
-        return False
-    inputs = _local_files((request.images, CLI_PROMPT_FILE.get(), request.params))
+def check_existing(target: Path | None, overwrite: bool, request: MediaRequest | None = None) -> None:
+    """Check explicit files before submission and generated names before replacement."""
+    if target is None or target.is_dir():
+        return
+    inputs = _local_files((request.images, CLI_PROMPT_FILE.get(), request.params)) if request else ()
     try:
-        return any(os.path.samefile(target, source) for source in inputs)
-    except OSError as err:
-        msg = f"Cannot compare input and output: {err}"
+        check_output(target, inputs, overwrite=overwrite)
+    except NotADirectoryError as err:
+        msg = f"Cannot create output folder {target.parent}: {err}"
+        raise BackendError(msg) from err
+    except (OSError, ValueError, RuntimeError) as err:
+        msg = (
+            f"Output and input are the same file: {target}"
+            if isinstance(err, ValueError) and target.is_file()
+            else str(err)
+        )
         raise BackendError(msg) from err
 
 
 def validate_output(request: MediaRequest) -> None:
     """Validate an explicit target, even on dry runs."""
-    check_existing(request.output, request.overwrite)
-    if request.output and _aliases_input(request, request.output):
-        msg = f"Output and input are the same file: {request.output}"
-        raise BackendError(msg)
+    check_existing(request.output, request.overwrite, request)
 
 
 def prepare_output(request: MediaRequest) -> None:
@@ -227,8 +225,10 @@ def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count
             raise BackendError(msg)
         fallback = ".mp4" if request.operation.endswith("v") else ".png"
         target = output_path(request, SUFFIXES.get(mime, fallback), index=index, count=count)
+        overwrite = request.overwrite is True and not target.is_dir()
         try:
-            overwrite = request.overwrite and not target.is_dir() and not _aliases_input(request, target)
+            if overwrite:
+                check_existing(target, overwrite, request)
         except BackendError:
             overwrite = False  # If file identity changed or became unreadable, reserve a fresh name.
         return _publish(partial, target, overwrite=overwrite)

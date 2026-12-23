@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import runpy
 import subprocess
 import sys
 import tomllib
@@ -100,17 +101,17 @@ def test_generate_when_lowercase_booleans_then_not_truthy_strings(run, calls):
 @pytest.mark.parametrize("flag", ["--overwrite=no", "--dry_run=yes", "--verbose=1", "--dry-run=0", "--overwrite="])
 def test_generate_when_invalid_boolean_then_no_call(run, calls, flag):
     code, out, err = run("generate", "t2i", "--prompt=x", "--backend=fal", flag)
-    assert (code, out, calls) == (1, "", []), "invalid booleans must fail before dispatch"
+    assert (code, out, calls) == (2, "", []), "invalid booleans must fail before dispatch"
     assert "true" in err and "false" in err
 
 
-@pytest.mark.parametrize("entry", [cli.main, cli.cmd_generate])
-@pytest.mark.parametrize("flag", ["--dryrun", "--overwite", "--size=1024x768", "--quality", "--unknown", "-z"])
+@pytest.mark.parametrize("entry", [cli.main, twat_genai.main, cli.cmd_generate])
+@pytest.mark.parametrize("flag", ["--dryrun", "--overwite", "--size=1024x768", "--quality", "--unknown", "-z", "-p"])
 def test_generate_when_unknown_option_then_no_call(run, calls, entry, flag):
-    verb = ["generate"] if entry is cli.main else []
+    verb = ["generate"] if entry is not cli.cmd_generate else []
     code, out, err = run(*verb, "t2i", "--prompt=x", "--backend=fal", flag, entry=entry)
-    assert (code, out, calls) == (1, "", []), "unexpected flags must never submit a job"
-    assert flag.partition("=")[0] in err and "--params" in err
+    assert (code, out, calls) == (2, "", []), "unexpected flags must never submit a job"
+    assert flag.partition("=")[0] in err and "Unknown option" in err
 
 
 @pytest.mark.parametrize(
@@ -128,17 +129,40 @@ def test_generate_when_invalid_params_then_no_call(run, calls, params):
         (None, []),
         ("https://a.test/x?size=1,2", ["https://a.test/x?size=1,2"]),
         ("a.png, b.png", ["a.png", "b.png"]),
-        (["u", "v"], ["u", "v"]),
+        ('["u","v"]', ["u", "v"]),
+        ("001_23", ["001_23"]),
     ],
 )
-def test_image_list(value, images):
-    assert cli._image_list(value) == images
+def test_generate_when_given_images_then_paths_are_preserved(run, calls, value, images):
+    options = [] if value is None else ["--images", value]
+    code, _, err = run("generate", "i2i", "--prompt=x", "--backend=fal", *options)
+    assert code == 0, err
+    assert calls[0][1]["images"] == images
+
+
+def test_generate_when_numeric_paths_then_command_preserves_them(run, calls):
+    Path("001_2").write_text("a cat")
+    code, _, err = run(
+        "i2i",
+        "--prompt-file=001_2",
+        "--images=0012e5",
+        "--output=001_7",
+        "--backend=fal",
+        "--dry-run=false",
+        "--overwrite=false",
+        entry=cli.cmd_generate,
+    )
+    assert code == 0, err
+    args, kwargs = calls[0]
+    assert args == ("i2i", "a cat")
+    assert kwargs["images"] == ["0012e5"] and kwargs["output"] == "001_7"
+    assert kwargs["dry_run"] is False and kwargs["overwrite"] is False
 
 
 @pytest.mark.parametrize("flag", ["--help", "-h"])
-@pytest.mark.parametrize("entry", [cli.main, cli.cmd_generate])
+@pytest.mark.parametrize("entry", [cli.main, twat_genai.main, cli.cmd_generate])
 def test_generate_when_help_is_last_then_nothing_runs(run, calls, flag, entry):
-    verb = ["generate"] if entry is cli.main else []
+    verb = ["generate"] if entry is not cli.cmd_generate else []
     code, out, err = run(*verb, "t2i", "--prompt=a", "--backend=fal", flag, entry=entry)
     assert code == 0
     assert "OPERATION" in out + err
@@ -176,13 +200,23 @@ def test_query_when_numeric_id_then_kept_as_text(run, monkeypatch):
     assert json.loads(out)["job_id"] == "0012e5"
     assert run("fal", "R", "--overwrite=TrUe", entry=cli.cmd_query)[0] == 0
     assert seen[-1] == ("R", None, True)
-    assert run("query", "fal", "R", "--overwrite=no")[0] == 1
+    assert run("query", "fal", "R", "--overwrite=no")[0] == 2
     assert len(seen) == 2, "invalid overwrite must not reach query"
 
 
 def test_version_and_package_main(run):
     assert re.match(r"\d+\.\d+", run("version")[1])
     assert "generate" in "".join(run("--help", entry=twat_genai.main)[1:])
+
+
+@pytest.mark.parametrize("flag, expected", [("--help", 0), ("--unknown", 2), ("--dry-run=no", 2)])
+def test_service_when_help_or_invalid_then_no_tool_run(run, flag, expected):
+    args = ("pika", "run", "generate", '--params={"prompt":"test"}', flag)
+    with patch("subprocess.run") as child:
+        for entry, prefix in [(cli.main, ("service",)), (cli.cmd_service, ())]:
+            code, out, err = run(*prefix, *args, entry=entry)
+            assert code == expected and (out or err)
+        child.assert_not_called()
 
 
 def test_scripts_when_declared_then_match_the_verbs():
@@ -221,6 +255,20 @@ def test_import_when_package_loaded_then_no_backend_is(fresh_package):
     }
 
 
+def test_module_when_help_follows_full_command_then_no_generation(run, fresh_package):
+    with patch("twat_genai.api.generate") as generate:
+        code, out, err = run(
+            "generate",
+            "t2i",
+            "--backend=fal",
+            "--prompt=x",
+            "--help",
+            entry=lambda: runpy.run_module("twat_genai", run_name="__main__"),
+        )
+    assert code == 0 and "OPERATION" in out, err
+    generate.assert_not_called()
+
+
 def test_wire_when_python_is_allowlisted_then_still_blocked(wire):
     wire.allowed_cli = [sys.executable, "-c", "pass"]
     with pytest.raises(AssertionError, match="child process"):
@@ -241,7 +289,7 @@ def test_wire_when_launching_child_then_blocked():
 )
 def test_generate_when_fire_separator_would_hide_flags_then_no_call(run, calls, args):
     code, out, _ = run(*args)
-    assert (code, out, calls) == (1, "", []), "Fire separators must never hide safety flags"
+    assert (code, out, calls) == (2, "", []), "Fire separators must never hide safety flags"
 
 
 def test_generate_when_output_aliases_prompt_file_then_no_submission(run, tmp_path, wire):

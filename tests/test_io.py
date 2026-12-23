@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import httpx
 import pytest
@@ -420,3 +421,14 @@ def test_save_media_when_identity_check_fails_after_payment_then_keep_both(tmp_p
     files, _ = _io.save_media([PNG], request(prompt="cat", images=(str(source),), overwrite=True))
     assert files == (tmp_path / "cat-2.png",)
     assert source.read_bytes() == b"keep"
+
+
+def test_output_when_dangling_symlink_then_refuse_before_payment_and_renumber_after(tmp_path: Path) -> None:
+    target = tmp_path / "cat.png"
+    target.symlink_to(tmp_path / "missing.png")
+    with pytest.raises(BackendError, match="dangling symlink"):
+        _io.validate_output(request(output=target, overwrite=True))
+    files, _ = _io.save_media([PNG], request(prompt="cat", overwrite=True))
+    assert files == (tmp_path / "cat-2.png",)
+    assert files[0].read_bytes() == PNG
+    assert target.is_symlink()

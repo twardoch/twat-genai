@@ -33,6 +33,17 @@ BACKENDS: dict[str, BackendSpec] = {
     "quotio-gpt": BackendSpec("quotio_gpt:QuotioGPTBackend", "api", frozenset({"t2i", "i2i"})),
     "quotio-grok": BackendSpec("quotio_grok:QuotioGrokBackend", "api", frozenset({"t2i", "i2i", "t2v", "i2v"})),
     "quotio-nano": BackendSpec("quotio_nano:QuotioNanoBackend", "api", frozenset({"t2i", "i2i"})),
+    "heygen": BackendSpec("heygen:HeyGenBackend", "plan", frozenset({"t2v", "i2v"})),
+    "higgsfield": BackendSpec("higgsfield:HiggsfieldBackend", "plan", frozenset(OPERATIONS)),
+    "kling": BackendSpec("kling:KlingBackend", "plan", frozenset(OPERATIONS)),
+    "magnific": BackendSpec("magnific:MagnificBackend", "plan", frozenset(OPERATIONS)),
+    "pika": BackendSpec("pika:PikaBackend", "plan", frozenset(OPERATIONS)),
+    "pika-api": BackendSpec("pika:PikaAPIBackend", "api", frozenset(OPERATIONS)),
+    "pixverse": BackendSpec("pixverse:PixverseBackend", "plan", frozenset(OPERATIONS)),
+    "pollo": BackendSpec("pollo:PolloBackend", "plan", frozenset(OPERATIONS)),
+    "pollo-cli": BackendSpec("pollo_cli:PolloCLIBackend", "plan", frozenset(OPERATIONS)),
+    "runway": BackendSpec("runway:RunwayBackend", "plan", frozenset(OPERATIONS)),
+    "tobyflow": BackendSpec("tobyflow:TobyFlowBackend", "plan", frozenset({"t2i", "i2i"})),
 }
 
 
