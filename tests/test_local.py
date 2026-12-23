@@ -229,6 +229,7 @@ def test_wheel_when_built_then_contains_isolated_scripts_and_helper(tmp_path: Pa
         assert "twat_genai/runners/_common.py" in archive.namelist()
         for name in sorted(ALL):
             content = archive.read(f"twat_genai/runners/{script(name).name}").decode()
+            content = content.replace("\r\n", "\n")  # Git may check out CRLF on Windows.
             block = content.split("# /// script\n")[1].split("# ///\n")[0]
             assert all(line.startswith("# ") for line in block.splitlines())
             metadata = tomllib.loads("\n".join(line[2:] for line in block.splitlines()))

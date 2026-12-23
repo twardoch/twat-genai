@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 from pathlib import Path
 
 import httpx
@@ -432,3 +433,27 @@ def test_output_when_dangling_symlink_then_refuse_before_payment_and_renumber_af
     assert files == (tmp_path / "cat-2.png",)
     assert files[0].read_bytes() == PNG
     assert target.is_symlink()
+    assert not (tmp_path / "missing.png").exists()
+
+
+@pytest.mark.parametrize("taken_by", ["folder", "dangling link"])
+def test_save_media_when_open_behaves_as_on_windows_then_move_to_next_name(tmp_path, monkeypatch, taken_by):
+    """Windows denies access to a folder, and creates the missing target of a link."""
+    target = tmp_path / "cat.png"
+    if taken_by == "folder":
+        target.mkdir()
+    else:
+        target.symlink_to(tmp_path / "missing.png")
+    path_open = Path.open
+
+    def windows_open(self, mode="r", *args, **kwargs):
+        if mode == "xb" and self.is_dir():
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return path_open(self.resolve() if mode == "xb" else self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", windows_open)
+    files, _ = _io.save_media([PNG], request(prompt="cat"))
+    assert files == (tmp_path / "cat-2.png",)
+    assert files[0].read_bytes() == PNG
+    assert target.is_dir() or target.is_symlink()
+    assert not (tmp_path / "missing.png").exists()

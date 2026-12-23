@@ -138,13 +138,16 @@ def _claim(target: Path) -> Path:
     """Reserve a free name by creating it. A finished paid result must not fail on a clash."""
     candidate, number = target, 1
     while True:
-        try:
-            candidate.open("xb").close()
-        except FileExistsError:
-            number += 1
-            candidate = target.with_stem(f"{target.stem}-{number}")
-        else:
-            return candidate
+        # Windows denies access to a folder and creates the target of a dangling link, so look first.
+        if not os.path.lexists(candidate):
+            try:
+                candidate.open("xb").close()
+            except FileExistsError:
+                pass  # Another process took the name just now.
+            else:
+                return candidate
+        number += 1
+        candidate = target.with_stem(f"{target.stem}-{number}")
 
 
 def _publish(partial: Path, target: Path, *, overwrite: bool) -> Path:

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, a paid result is saved under the next free name when a folder already has the generated name.
+  Before, saving failed with "Permission denied". A dangling link with that name is now kept. Before, the
+  result replaced it and left an empty file at the link's missing target.
+
 ## [3.0.1] - 2026-12-23
 
 ### Fixed
