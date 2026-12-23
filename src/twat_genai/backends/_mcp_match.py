@@ -12,11 +12,13 @@ Only if no enclosing row names one of our jobs does each row speak for itself:
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any, NamedTuple
 
 from twat_genai.backends._mcp_results import (
     GENERIC,
     HANDLES,
+    JOB_FIELDS,
     JOB_GROUPS,
     RESULT_FIELDS,
     Data,
@@ -48,8 +50,12 @@ def match(
     requested: list[str] | None = None,
     plain: Callable[[str], str] = str,
     id_field: str = "",
+    batch: bool = False,
 ) -> Match:
-    """Sort states into our jobs, other jobs and those that fit several of ours."""
+    """Sort states into our jobs, other jobs and those that fit several of ours.
+
+    With ``batch`` the provider names jobs by ``identifier``, and another handle around the rows names the request.
+    """
     own: dict[str, list[Status]] = {job: [] for job in asked}
     if not asked:
         return Match({"": states}, [], [])
@@ -66,6 +72,21 @@ def match(
     def foreign(row: Data) -> bool:
         return bool(field_ids(row, handles)) and not named(row)
 
+    def foreign_output(row: Data) -> bool:
+        """One lookup may return outputs with their own handles. A status or a job or task ID still names a job."""
+        return foreign(row) and (len(asked) > 1 or bool(row.keys() & {"status", "state", *JOB_FIELDS}))
+
+    def sibling(owner: str, row: Data) -> bool:
+        names = named(row)
+        return len(names) == 1 and owner not in names
+
+    def names_request(row: Data) -> bool:
+        return (
+            batch
+            and not row.keys() & {"status", "state", "identifier"}
+            and not any(field_ids(state.body, handles) for state in states)
+        )
+
     def parent(rows: tuple[Data, ...]) -> str:
         """The one requested job that these enclosing rows name. A list of IDs names no single owner."""
         for row in rows:
@@ -78,11 +99,21 @@ def match(
     others: list[Status] = []
     found: list[tuple[Status, set[str], bool]] = []
     for state in states:
-        if owner := parent(state.envelope):
-            found.append((state, {owner}, True))
-            continue
         names = named(state.body)
-        elsewhere = any(foreign(row) for row in state.envelope)
+        if owner := parent(state.envelope):
+            if sibling(owner, state.body):
+                found.append((state, names, True))  # another requested job inside this one's reply
+                continue
+            body = state.body
+            if state.outcome == "completed":
+                siblings: list[Data] = []
+                body = _without(body, partial(sibling, owner), siblings)
+                found.extend((Status("completed", state.word, row), named(row), True) for row in siblings)
+                if siblings and not media(body):
+                    continue
+            found.append((state._replace(body=body), {owner}, True))
+            continue
+        elsewhere = any(foreign(row) and not names_request(row) for row in state.envelope)
         if not names and (foreign(state.body) or (elsewhere and len(asked) == 1)):
             if whole_reply and not elsewhere:
                 found.append((state, {whole_reply}, False))
@@ -92,7 +123,8 @@ def match(
         body = state.body
         if state.outcome == "completed" and not names:
             removed: list[Data] = []
-            body = _without(body, foreign, removed)
+            ours = known.keys() & job_ids(body)
+            body = _without(body, foreign if ours else foreign_output, removed)
             others.extend(Status("completed", state.word, row) for row in removed)
             if removed and not media(body):
                 continue

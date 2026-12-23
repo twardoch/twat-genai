@@ -10,10 +10,9 @@ from typing import Any
 SECRETS: set[str] = set()
 RAW_STRING_CHARS = 2000
 # Paging and upload tokens stay readable because the next call needs them.
-PRIVATE = (
-    r"(?:(?:access|auth|refresh|session|bearer|id|api|user|login|client|oauth|mcp)?[_-]?token"
-    r"|[\w-]*(?:secret|password|api[_-]?key|authorization|cookie|email)s?)"
-)
+NAMED = r"(?:access|auth|refresh|session|bearer|id|api|user|login|client|oauth|mcp)[_-]?token"
+SENSITIVE = r"[\w-]*(?:secret(?:[_-]?(?:access[_-]?)?key)?|password|api[ _-]?key|authorization)s?"
+PRIVATE = rf"(?:{NAMED}|[_-]?token|{SENSITIVE}|[\w-]*(?:cookie|email|credential)s?)"
 PRIVATE_KEY = re.compile(PRIVATE, re.I)
 # Error text may hold JSON inside JSON (escaped quotes), a Python repr or a value cut off before its closing quote.
 PRIVATE_JSON = re.compile(
@@ -23,19 +22,24 @@ PRIVATE_JSON = re.compile(
 # The start of an object or list under a private name.
 PRIVATE_BLOCK = re.compile(
     rf"""(?:(?<!\\)(?P<quote>\\*["']){PRIVATE}(?P=quote)"""
-    r"|(?<![\w-])(?:(?:access|auth|refresh|session|bearer|id|api|user|login|client|oauth|mcp)[_-]?token"
-    r"""|[\w-]*(?:secret|password|api[ _-]?key|authorization)))\s*[=:]\s*(?=[{\[])""",
+    rf"""|(?<![\w-])(?:{NAMED}|{SENSITIVE}|credentials?))\s*[=:]\s*(?=[{{\[])""",
     re.I,
 )
 BLOCK_PART = re.compile(r"""(?P<escape>\\*)(?P<mark>["'])|[{}\[\]]""")
 # Links stay whole: a signed result link is the user's own download.
 PRIVATE_TEXT = re.compile(
     r"""(?P<link>https?://[^\s"'<>\\,;]+)"""
-    r"|(?<![\w-])(?P<name>(?:(?:access|auth|refresh|session|bearer|id|api|user|login|client|oauth|mcp)[_-]?token"
-    r"|[\w-]*(?:secret|password|api[ _-]?key|authorization))\s*[=:]\s*(?:(?:Bearer|Basic|Key)\s+)?)"
-    r"""[^\s"'\\&,;{}\[\]()]+"""
+    # A cookie may hold several values.
+    r"""|(?<![\w-])(?P<cookie>(?:Set-)?Cookie\s*[=:]\s*)(?:=\s*\\*"[^"\\\r\n]*\\*"|[^"'\\\r\n])+"""
+    # A bare "token" may also be needed to resume or to read the next page.
+    r"|(?P<name>(?:"
+    rf"(?<![\w-])(?:{NAMED}|{SENSITIVE})\s*[=:]"
+    r"|(?<![\w-])(?<!resume )(?<!page )(?<!paging )(?<!next )(?<!continuation )(?<!upload )token\s*="
+    rf"""|(?<![\w-])--(?:{NAMED}|token|{SENSITIVE})(?:=|\\*["']?,?\s(?!\s*-))"""
+    r")\s*(?:(?:Bearer|Basic|Key)\s+)?)"
+    r"""(?:(?P<open>\\*["'])(?=[^\s,:}\])])(?:(?!(?P=open)).)*(?:(?P=open)|\Z)|[^\s"'\\&,;{}\[\]()]+)"""
     r"|(?<![\w.+%-])[\w.+%-]+@(?:[\w-]+\.)+(?!(?:png|jpe?g|webp|gif|svg|mp4|mov|webm)\b)[A-Za-z]{2,}\b",
-    re.I,
+    re.I | re.S,
 )
 
 
@@ -83,7 +87,7 @@ def _hide_blocks(text: str) -> str:
 def redact_reply(text: str) -> str:
     """Hide credentials and account data in provider text before anyone sees it."""
     text = PRIVATE_JSON.sub(r"\1***\4", _hide_blocks(redact(text)))
-    return PRIVATE_TEXT.sub(lambda found: found["link"] or f"{found['name'] or ''}***", text)
+    return PRIVATE_TEXT.sub(lambda found: found["link"] or f"{found['name'] or found['cookie'] or ''}***", text)
 
 
 def _hide(value: Any) -> Any:

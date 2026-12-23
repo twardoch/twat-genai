@@ -26,6 +26,7 @@ from twat_genai.backends._mcp_results import (
     result_failed,
     running_rows,
     states_of,
+    without_images,
 )
 from twat_genai.backends._secrets import compact, redact, redact_reply
 from twat_genai.backends.base import BackendError, MediaRequest, MediaResult, Operation
@@ -49,7 +50,13 @@ def _match(backend: CLIBackend, asked: list[str], requested: list[str], reply: D
     """Name the lookup and the row in each state, then match the reply to jobs."""
     name = ",".join(asked)
     found = match(
-        asked, reply, states, requested=requested, plain=backend.plain_id, id_field=getattr(backend, "status_field", "")
+        asked,
+        reply,
+        states,
+        requested=requested,
+        plain=backend.plain_id,
+        id_field=getattr(backend, "status_field", ""),
+        batch=backend.batch_status,
     )
 
     def label(states: list[Status]) -> list[Status]:
@@ -76,11 +83,19 @@ def _running(states: list[Status]) -> bool:
     return not states or any(s.outcome == "running" for s in states)
 
 
-def _unfinished(job: str, states: list[Status], plain: Callable[[str], str] = str) -> list[str]:
+def _result(state: Status, op: Operation) -> Data:
+    return without_images(state.body) if op.endswith("v") else state.body
+
+
+def _unfinished(job: str, states: list[Status], plain: Callable[[str], str] = str, op: Operation = "t2i") -> list[str]:
     """Jobs in a submission reply that need a status lookup, because media has not arrived."""
     jobs = job.split(",")
     own = match(jobs, {}, states, plain=plain).own
-    return [k for k in jobs if _running(own[k]) or not any(s.outcome == "completed" and media(s.body) for s in own[k])]
+    return [
+        k
+        for k in jobs
+        if _running(own[k]) or not any(s.outcome == "completed" and media(_result(s, op)) for s in own[k])
+    ]
 
 
 def _identity(state: Status) -> str:
@@ -157,16 +172,20 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, se
 
 
 # These change whenever a link is signed again. Any other part of the query may name the file.
-SIGNING = re.compile(
-    r"sig|signature|token|exp|expires|policy|hmac|s[eprtv]|key-pair-id|x-\w+-[\w-]+|\w*accesskeyid", re.I
-)
+SIGNING = re.compile(r"sig|signature|exp|expires|policy|hmac|s[eprtv]|key-pair-id|x-\w+-[\w-]+|\w*accesskeyid", re.I)
+
+
+def _unsigned(link: str, *, bare: bool = True) -> str:
+    """Leave out what signing changes. Without ``bare``, also leave out query parts that have no value."""
+    link, _, query = link.partition("?")
+    kept = [part for part in query.split("&") if part and not SIGNING.fullmatch(part.partition("=")[0])]
+    query = "&".join(part for part in kept if bare or "=" in part)
+    return f"{link}?{query}" if query else link
 
 
 def _mark(state: Status, item: str | Path) -> str:
     """Identify an output without its job, because a row matched by position may belong to another one."""
-    link, _, query = str(item).partition("?")
-    kept = [part for part in query.split("&") if part and not SIGNING.fullmatch(part.partition("=")[0])]
-    return _digest(f"{state.body.get('id') or ''}/{link}?{'&'.join(kept)}")
+    return _digest(f"{state.body.get('id') or ''}/{_unsigned(str(item))}")
 
 
 def _digest(key: str) -> str:
@@ -197,7 +216,7 @@ def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation,
                 words.append(state.word)
         else:
             try:
-                found = backend.items(state.body, job, op)
+                found = backend.items(_result(state, op), job, op)
             except _http.ReadError:
                 still_open = True
                 words.append("unreadable")
@@ -213,7 +232,7 @@ def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation,
             for item in found:
                 identity = _identity(state)
                 if identity == backend.plain_id(job) and isinstance(item, str):
-                    identity = item.partition("?")[0]  # The job's own ID does not tell its outputs apart.
+                    identity = _unsigned(item, bare=False)  # The job's own ID does not tell its outputs apart.
                 key = f"{job}/{identity}" if identity and len(found) == 1 else str(item)
                 if items.get(_digest(key), item) != item:
                     key = str(item)  # Two rows share an ID, so it does not name one output.
@@ -240,12 +259,12 @@ def collect(
         or "failed" in outcomes
         or (strangers and "completed" in outcomes)
         or any(s.outcome == "completed" for job in unclear for s in found.own[job])
-        or not _unfinished(job_key, initial, backend.plain_id)
+        or not _unfinished(job_key, initial, backend.plain_id, op)
     )
     if not submission and timeout is not None:
         # A finished job without media needs a lookup like any other.
         ready = {
-            job: [s for s in own if s.outcome == "running" or (s.outcome == "completed" and media(s.body))]
+            job: [s for s in own if s.outcome == "running" or (s.outcome == "completed" and media(_result(s, op)))]
             for job, own in found.own.items()
         }
         found = _wait(backend, ids, op, timeout, found._replace(own=ready))
@@ -262,6 +281,13 @@ def collect(
     results = {job: _outputs(backend, job, own, op, submission=submission) for job, own in found.own.items()}
     if found.loose:
         results[""] = _outputs(backend, "", found.loose, op, submission=submission)
+    # If two outputs of this reply share a mark, only the full link tells them apart.
+    marked: dict[str, set[str]] = {}
+    for r in results.values():
+        for key, mark in r.marks.items():
+            marked.setdefault(mark, set()).add(str(r.items[key]))
+    for r in results.values():
+        r.marks.update({key: _digest(str(r.items[key])) for key, mark in r.marks.items() if len(marked[mark]) > 1})
     # Rows matched by position may have changed places, so until all have ended any of these jobs may still run.
     ended = ("completed", "failed")
     unsure = found.guessed if any(s.outcome not in ended for j in found.guessed for s in found.own[j]) else frozenset()

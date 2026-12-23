@@ -44,9 +44,25 @@ RUNNING = frozenset(
 )
 BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs", "items", "jobs", "creations")
 INPUT_FIELDS = ("image", "image_url", "imageUrl", "images")
+# The path shows the type, or else a file name in the query.
+VIDEO_LINK = re.compile(
+    r"(?![^?#]*\.(?:png|jpe?g|webp|gif|svg)(?:[?#]|$)).*\.(?:mp4|mov|webm)(?:[?#&].*)?", re.I | re.S
+)
 RESULT_FIELDS = (
     *BATCH_FIELDS,
-    *("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl"),
+    *(
+        "output",
+        "result",
+        "video",
+        "videos",
+        "files",
+        "urls",
+        "media",
+        "output_url",
+        "outputUrl",
+        "imageUrl",
+        "videoUrl",
+    ),
 )
 
 
@@ -236,9 +252,13 @@ def _is_input(row: object) -> bool:
     )
 
 
-def _are_outputs(rows: list[Data]) -> bool:
-    """Finished children without a status or job handle are what the job made, not further jobs."""
-    return all(media(row) and not field_ids(row, HANDLES) and not row.keys() & {"status", "state"} for row in rows)
+def _are_outputs(rows: list[Data], parent: Data) -> bool:
+    """Children with media but no status are what the job made. Handles may name jobs unless the parent has finished."""
+    finished = str(parent.get("status", parent.get("state"))).strip().lower() in COMPLETED
+    return all(
+        media(row) and not row.keys() & {"status", "state"} and (finished or not field_ids(row, HANDLES))
+        for row in rows
+    )
 
 
 def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
@@ -253,7 +273,7 @@ def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
         rows = [row for row in (value if isinstance(value, list) else [value]) if isinstance(row, dict)]
         children = [row for row in rows if not _is_input(row)]
         uploaded += [i for row in rows if str(row.get("type", "")).lower() != "input" for i in field_ids(row, GENERIC)]
-        if generic and children and _are_outputs(children):
+        if generic and children and _are_outputs(children, data):
             continue
         if any(job_ids(row, fallback=fallback) for row in children):
             # One explicit handle must not hide a sibling job that only has a generic id.
@@ -309,6 +329,22 @@ def media(data: Data) -> list[str]:
     return list(dict.fromkeys(result or _io.media_items(good)))
 
 
+def without_images(value: Any) -> Any:
+    """Drop image fields from a video job's reply: they show its input or a preview."""
+    if isinstance(value, list):
+        return [without_images(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {k: _videos(v) if k in INPUT_FIELDS else without_images(v) for k, v in value.items()}
+
+
+def _videos(value: Any) -> Any:
+    if isinstance(value, list):
+        return [item for item in value if _videos(item)]
+    links = [value] if isinstance(value, str) else media(value) if isinstance(value, dict) else []
+    return value if links and all(VIDEO_LINK.fullmatch(link) for link in links) else None
+
+
 class Status(NamedTuple):
     outcome: Literal["running", "completed", "failed", "unreadable"]
     word: str
@@ -362,6 +398,8 @@ def batch_rows(data: Data, field: str = "") -> list[Data]:
 def states_of(reply: Data, completed: frozenset[str], field: str = "") -> list[Status]:
     parent = status(reply, completed)
     rows = batch_rows(parent.body, field)
+    if rows and field_ids(parent.body, (*HANDLES, *GENERIC)) and _are_outputs(rows, parent.body):
+        rows = []  # Rows without a status are outputs if the job itself has finished.
     states = [status(row, completed)._replace(position=i) for i, row in enumerate(rows, 1)]
     if not rows or parent.outcome in ("failed", "running"):
         states.append(parent)
