@@ -36,6 +36,7 @@ BACKENDS: dict[str, BackendSpec] = {
     "heygen": BackendSpec("heygen:HeyGenBackend", "plan", frozenset({"t2v", "i2v"})),
     "higgsfield": BackendSpec("higgsfield:HiggsfieldBackend", "plan", frozenset(OPERATIONS)),
     "kling": BackendSpec("kling:KlingBackend", "plan", frozenset(OPERATIONS)),
+    "local": BackendSpec("local:LocalBackend", "local", frozenset({"t2i", "i2i"})),
     "magnific": BackendSpec("magnific:MagnificBackend", "plan", frozenset(OPERATIONS)),
     "pika": BackendSpec("pika:PikaBackend", "plan", frozenset(OPERATIONS)),
     "pika-api": BackendSpec("pika:PikaAPIBackend", "api", frozenset(OPERATIONS)),

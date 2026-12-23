@@ -34,6 +34,7 @@ Python 3.12 or newer. Set the key or sign in to the command-line tool for each p
 | `heygen` | `t2v` `i2v` | `mcx-heygen` |
 | `higgsfield` | `t2i` `i2i` `t2v` `i2v` | `mcx-higgsfield` |
 | `kling` | `t2i` `i2i` `t2v` `i2v` | `kling login` |
+| `local` | `t2i` `i2i` | `uv` and the selected runtime |
 | `magnific` | `t2i` `i2i` `t2v` `i2v` | `mcx-magnific` |
 | `pika` | `t2i` `i2i` `t2v` `i2v` | `mcx-pika2` (plan credits) |
 | `pika-api` | `t2i` `i2i` `t2v` `i2v` | `mcx-pika-api` (separate API billing) |
@@ -97,6 +98,12 @@ An explicit output that points to an input stops generation before submission, e
 URL downloads are limited to 100 MiB per input and 4 GiB per result. Each network read can wait up to 60 seconds. A download that keeps making progress has no overall time limit.
 
 Ctrl-C reports known job IDs and the URLs of finished results still to save. Keep these links private. Signed URLs stay intact except for known API keys of at least eight characters.
+
+## Local inference
+
+Run `twat-genai models local` to list ten image generators. Each uses an isolated `uv run --script` environment. Start with `twat-genai local supra-onnx download`, then `twat-genai generate t2i --backend local --model supra-onnx --prompt "fog on the hills"`.
+
+Generation never downloads. Set `TWAT_GENAI_MODELS` or `LMSTUDIO_MODELS` (in that order), or use the `models` folder in the platform’s `twat` user data directory. See [local inference](docs/local.md) for model variants, edits, setup and the two CLI-only tools, `mindview` and `qwen-pe`.
 
 ## Account commands
 

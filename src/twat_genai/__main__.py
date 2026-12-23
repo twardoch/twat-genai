@@ -15,7 +15,7 @@ from loguru import logger
 from twat.common.cli import run_cli  # type: ignore[attr-defined]  # public host re-export
 
 from twat_genai import api
-from twat_genai.backends.base import BackendError, MediaResult, Operation
+from twat_genai.backends.base import BackendError, MediaResult, Operation, RunnerError
 from twat_genai.backends.registry import list_backends
 from twat_genai.service import service
 
@@ -105,6 +105,9 @@ def _generate(
             dry_run=dry_run,
             **(_params(params) if params is not None else {}),
         )
+    except RunnerError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(exc.returncode) from exc
     finally:
         CLI_PROMPT_FILE.reset(token)
     _print_result(result)
@@ -126,6 +129,13 @@ def _query(backend: str, job_id: str, output: str | None = None, overwrite: bool
     _print_result(api.query(backend, job_id, output=output, overwrite=overwrite))
 
 
+def _local(runner: str, *args: str) -> None:
+    """Pass arguments to a local runner, e.g. local qwen-gguf download."""
+    from twat_genai.backends.local import run_local
+
+    raise SystemExit(run_local(runner, args))
+
+
 def _version() -> None:
     """Print the package version."""
     from twat_genai.__version__ import __version__
@@ -139,6 +149,7 @@ COMMANDS: dict[str, Callable[..., None]] = {
     "models": _models,
     "query": _query,
     "service": service,
+    "local": _local,
     "version": _version,
 }
 
@@ -150,7 +161,22 @@ def _set_log_level(level: str) -> None:
 
 def main() -> None:
     """Entry point for twat-genai."""
-    run_cli(COMMANDS, name="twat-genai")
+    if sys.argv[1:2] == ["local"]:
+        _dispatch_local(sys.argv[2:], "twat-genai local")
+    else:
+        run_cli(COMMANDS, name="twat-genai")
+
+
+def _dispatch_local(args: list[str], name: str) -> None:
+    # Let the runner parse its own flags. Keep launcher help free of child processes.
+    if not any(arg in ("-h", "-help", "--help") or arg.startswith("--help=") for arg in args):
+        args = ["--", *args]
+    run_cli(_local, name=name, argv=args)
+
+
+def cmd_local() -> None:
+    """Entry point for twat-genai-local."""
+    _dispatch_local(sys.argv[1:], "twat-genai-local")
 
 
 def cmd_generate() -> None:

@@ -20,6 +20,7 @@ classifiers = [
 dependencies = [
   "httpx>=0.28.1",
   "loguru>=0.7.3",
+  "platformdirs",
   "python-slugify>=8.0.4",
   "twat>=3.0.0",
 ]
@@ -37,10 +38,10 @@ fal = [
 # The openai and gemini backends call REST APIs through httpx, so they need no SDK.
 openai = []
 gemini = []
-# Runtimes for local backends; none is registered yet.
+# Local runtimes are installed separately by uv from each runner script.
 local = []
 all = ["twat-genai[fal,openai,gemini,local]"]
-test = ["pytest>=8.3.4", "pytest-cov>=6.0.0", "Pillow>=11.2.1"]
+test = ["pytest>=8.3.4", "pytest-cov>=6.0.0", "Pillow>=11.2.1", "hatchling"]
 dev = ["pre-commit>=4.1.0", "ruff>=0.9.6", "mypy>=1.15.0"]
 
 [project.urls]
@@ -54,6 +55,7 @@ twat-genai-generate = "twat_genai.__main__:cmd_generate"
 twat-genai-backends = "twat_genai.__main__:cmd_backends"
 twat-genai-models = "twat_genai.__main__:cmd_models"
 twat-genai-query = "twat_genai.__main__:cmd_query"
+twat-genai-local = "twat_genai.__main__:cmd_local"
 twat-genai-service = "twat_genai.__main__:cmd_service"
 twat-genai-version = "twat_genai.__main__:cmd_version"
 
@@ -74,7 +76,7 @@ version-file = "src/twat_genai/__version__.py"
 
 # No provider SDK here: the suite must pass with core dependencies plus Pillow.
 [tool.hatch.envs.hatch-test]
-extra-dependencies = ["Pillow>=11.2.1"]
+extra-dependencies = ["Pillow>=11.2.1", "hatchling"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

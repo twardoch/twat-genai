@@ -15,6 +15,8 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Added
 
+- The `local` backend runs ten image generators in isolated uv environments. Five support edits. `twat-genai local RUNNER ACTION` and `twat-genai-local` also expose model downloads, preparation, serving, Mindview and Qwen prompt rewriting. Runner exit codes reach the CLI.
+- Local generation uses offline runtimes, reports the exact download command for missing weights and stages images before publication. Offline tests cover argument forwarding, output protection, script metadata and wheel contents.
 - Account backends for Higgsfield, Kling, Magnific, HeyGen, Pika, Pollo, PixVerse, Runway and TobyFlow. Pika API has separate billing. Pollo also supports its native CLI.
 - `service SERVICE tools|schema|run` and `twat-genai-service` expose specialist MCP tools. A real run checks the schema and invokes the exact named tool once. Dry runs skip discovery and uploads.
 - Resumable account jobs retain their operation and retrieval settings. Polling timeouts return an ID without files. Download errors report the ID for recovery with `query`.

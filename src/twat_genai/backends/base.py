@@ -77,6 +77,14 @@ class BackendError(RuntimeError):
         super().__init__(redact(message))
 
 
+class RunnerError(BackendError):
+    """Preserve a failed local process's status for command-line callers."""
+
+    def __init__(self, message: str, returncode: int) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+
+
 class Backend(ABC):
     """One provider or local runtime. Instances take no constructor arguments."""
 
