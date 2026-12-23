@@ -40,11 +40,10 @@ def _urls(raw: Mapping[str, Any]) -> list[str]:
     return []
 
 
-def _job_id(operation: Operation, request_id: object) -> str:
+def _job_id(operation: Operation, request_id: object) -> str | None:
     """Make a ModelsLab request ID carry its operation for later lookup."""
     if request_id is None or not str(request_id).strip():
-        msg = "Queued ModelsLab job has no request ID"
-        raise BackendError(msg)
+        return None
     return f"{operation}:{request_id}"
 
 
@@ -139,18 +138,22 @@ class ModelsLabBackend(Backend):
             payload["init_image"] = self._upload(request.images[0], key)
         raw = _http.submit_json(url, headers={}, timeout=60.0, json=payload)
         status = str(raw.get("status") or "")
+        job_id = _job_id(request.operation, raw.get("id"))
         if status == "success":
-            return self._finish(request, raw)
+            return self._finish(request, raw, job_id=job_id)
         if status != "processing":
             self._raise_failure(raw)
-        job_id = _job_id(request.operation, raw.get("id"))
+        if job_id is None:
+            msg = "Queued ModelsLab job has no request ID"
+            raise BackendError(msg)
         delay = [5.0]
         try:
-            completed = _http.poll(
-                lambda: self._fetch(job_id, key, delay),
-                timeout=timeout,
-                interval=lambda: delay[0],
-            )
+            with _io.recover(job_id):
+                completed = _http.poll(
+                    lambda: self._fetch(job_id, key, delay),
+                    timeout=timeout,
+                    interval=lambda: delay[0],
+                )
         except BackendError as err:
             message = f"{err}\nJob: {job_id}"
             raise BackendError(message) from err
@@ -165,9 +168,9 @@ class ModelsLabBackend(Backend):
         key = _io.api_key("MODELSLAB_API_KEY")
         safe_request_id = str(_io.compact(request_id, shorten=False))
         request = MediaRequest(operation, f"modelslab-{safe_request_id}", output=output, overwrite=overwrite)
-        _io.validate_output(request)
         _io.prepare_output(request)
-        raw = self._fetch(job_id, key)
+        with _io.recover(job_id):
+            raw = self._fetch(job_id, key)
         if raw is None:
             safe_job_id = str(_io.compact(job_id, shorten=False))
             return MediaResult(self.name, operation, job_id=safe_job_id)

@@ -196,3 +196,67 @@ def test_query_when_pending_then_one_check_and_no_overwrite(backend, key, job_id
     assert (result.job_id, result.files, result.operation) == (job_id, (), job_id.split(":")[0])
     assert len(wire.requests) == 1
     assert target.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_generate_when_arbitrary_param_aliases_output_then_no_dispatch(recorder, tmp_path, nested):
+    source = tmp_path / "ref.png"
+    source.write_bytes(b"keep")
+    target = tmp_path / "out.png"
+    target.hardlink_to(source)
+    reference = [{"frames": [["x" * 5000, "https://cdn.test/a", source]]}] if nested else str(source)
+    with pytest.raises(BackendError, match="same file"):
+        generate("t2i", "a", backend="recorder", reference_image=reference, output=target, overwrite=True)
+    assert recorder.request is None
+
+
+@pytest.mark.parametrize(
+    ("backend", "operation", "key", "answer"),
+    [
+        ("modelslab", "t2i", "MODELSLAB_API_KEY", {"status": "processing", "id": "job-7"}),
+        ("quotio-grok", "t2v", "QUOTIO_API_KEY", {"request_id": "job-7"}),
+    ],
+)
+@pytest.mark.parametrize("lookup", [False, True])
+def test_queued_job_when_interrupted_then_log_id(wire, monkeypatch, backend, operation, key, answer, lookup, warnings):
+    monkeypatch.setenv(key, "test-secret")
+    job_id = f"{operation}:job-7"
+
+    def respond(req):
+        if lookup or len(wire.requests) > 1:
+            raise KeyboardInterrupt
+        return httpx.Response(200, json=answer)
+
+    wire.handler = respond
+    with pytest.raises(KeyboardInterrupt):
+        if lookup:
+            query(backend, job_id)
+        else:
+            generate(operation, "cat", backend=backend)
+    assert job_id in "".join(warnings)
+    assert len(wire.requests) == (1 if lookup else 2)
+
+
+def test_generate_when_interrupted_saving_then_log_remaining_urls(wire, monkeypatch, warnings, tmp_path):
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    urls = [f"https://cdn.example/box{i}.png?sig=" + "a" * 2500 for i in range(2)]
+
+    def respond(req):
+        if req.method == "GET":
+            raise KeyboardInterrupt
+        return httpx.Response(200, json={"data": [{"url": url} for url in urls]})
+
+    wire.handler = respond
+    with pytest.raises(KeyboardInterrupt):
+        generate("t2i", "cat", backend="openai")
+    assert all(url in "".join(warnings) for url in urls)
+    assert not list(tmp_path.iterdir())
+
+
+def test_generate_when_python_param_named_prompt_file_then_validate_and_pass_through(recorder, tmp_path):
+    source = tmp_path / "input.txt"
+    source.touch()
+    with pytest.raises(BackendError, match="same file"):
+        generate("t2i", "test", backend="recorder", prompt_file=[source], output=source, overwrite=True)
+    generate("t2i", "test", backend="recorder", prompt_file=[source])
+    assert recorder.request.params == {"prompt_file": [source]}

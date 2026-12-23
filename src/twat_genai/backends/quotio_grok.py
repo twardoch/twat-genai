@@ -125,7 +125,8 @@ class QuotioGrokBackend(QuotioImagesBackend):
             msg = f"Quotio Grok returned an unsafe request_id: {_io.compact(raw)}\n{_http.MAYBE_ACCEPTED}"
             raise BackendError(msg) from error
         try:
-            completed = _http.poll(lambda: self._video_status(job_id), timeout=timeout, interval=POLL_INTERVAL)
+            with _io.recover(job_id):
+                completed = _http.poll(lambda: self._video_status(job_id), timeout=timeout, interval=POLL_INTERVAL)
         except BackendError as error:
             msg = f"Job {job_id}: {error}"
             raise BackendError(msg) from error
@@ -135,7 +136,8 @@ class QuotioGrokBackend(QuotioImagesBackend):
 
     def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:
         operation, _ = self._split_job_id(job_id)
-        completed = self._video_status(job_id)
+        with _io.recover(job_id):
+            completed = self._video_status(job_id)
         if completed is None:
             return MediaResult(self.name, operation, job_id=job_id)
         request = MediaRequest(operation, "quotio grok video", output=output, overwrite=overwrite)

@@ -314,3 +314,19 @@ def test_generate_when_upload_not_a_url_then_no_paid_request(wire, monkeypatch, 
     with pytest.raises(BackendError, match="uploaded-image URL"):
         ModelsLabBackend().generate(MediaRequest("i2i", "test", images=(png_file,)))
     assert [r.url.path for r in wire.requests] == ["/api/v6/base64_to_url"]
+
+
+def test_generate_when_immediate_success_interrupted_then_report_job_and_url(wire, monkeypatch, warnings):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "test-secret")
+    url = f"{CDN}/paid.png"
+
+    def respond(req):
+        if req.method == "GET":
+            raise KeyboardInterrupt
+        return httpx.Response(200, json={"status": "success", "id": 123, "output": [url]})
+
+    wire.handler = respond
+    with pytest.raises(KeyboardInterrupt):
+        ModelsLabBackend().generate(MediaRequest("t2i", "a cat"))
+    message = "".join(warnings)
+    assert "t2i:123" in message and url in message

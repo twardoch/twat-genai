@@ -20,19 +20,21 @@ import httpx
 
 from twat_genai.backends import _http
 from twat_genai.backends._output import (
+    Recovery,
     download,
-    is_url,
     output_path,
     prepare_output,
+    recover,
     save_media,
     slug,
     sniff_mime,
     validate_output,
 )
-from twat_genai.backends._secrets import SECRETS, compact, redact
+from twat_genai.backends._secrets import SECRETS, compact, is_url, redact
 from twat_genai.backends.base import BackendError, MediaRequest
 
 __all__ = [
+    "Recovery",
     "api_key",
     "check_image_count",
     "combine_prompt",
@@ -48,6 +50,7 @@ __all__ = [
     "prepare_output",
     "read_answer",
     "read_media",
+    "recover",
     "require_extra",
     "save_media",
     "slug",
@@ -75,7 +78,8 @@ def api_key(*names: str) -> str:
     """Return the first non-empty environment variable among ``names``."""
     for name in names:
         if value := os.environ.get(name, "").strip():
-            SECRETS.add(value)
+            if len(value) >= 8:
+                SECRETS.add(value)
             return value
     msg = f"No API key. Set {' or '.join(names)}"
     raise BackendError(msg)
@@ -141,7 +145,7 @@ def read_media(source: str) -> tuple[bytes, str]:
     """Return the bytes and MIME type of a local file or http(s) URL."""
     if is_url(source):
         with BytesIO() as stream:
-            download(source, stream, limit=MAX_INPUT_BYTES, timeout=_http.READ_TIMEOUT)
+            download(source, stream, limit=MAX_INPUT_BYTES)
             data = stream.getvalue()
     else:
         try:

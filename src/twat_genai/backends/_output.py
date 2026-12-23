@@ -8,19 +8,22 @@ import binascii
 import os
 import shutil
 import tempfile
-import time
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import httpx
+from loguru import logger
 from slugify import slugify
 
 from twat_genai.backends import _http
-from twat_genai.backends._secrets import compact
+from twat_genai.backends._secrets import compact, is_url, redact
 from twat_genai.backends.base import BackendError, MediaRequest
 
+CLI_PROMPT_FILE: ContextVar[str | None] = ContextVar("cli_prompt_file", default=None)
 MAX_OUTPUT_BYTES = 4 * 1024**3
 SLUG_WORDS = 6
 SLUG_CHARS = 64
@@ -35,11 +38,6 @@ SUFFIXES = {
     "video/webm": ".webm",
     "video/quicktime": ".mov",
 }
-
-
-def is_url(source: str) -> bool:
-    """Tell http(s) URLs from local paths."""
-    return source.lower().startswith(("http://", "https://"))
 
 
 def sniff_mime(data: bytes) -> str | None:
@@ -85,32 +83,40 @@ def check_existing(target: Path | None, overwrite: bool) -> None:
         raise BackendError(msg)
 
 
-def _protect_inputs(request: MediaRequest, target: Path) -> None:
+def _local_files(value: object) -> Iterator[Path]:
+    """Find existing files even in nested provider options, ignoring URLs and non-path text."""
+    if isinstance(value, Mapping):
+        value = tuple(value.values())
+    if isinstance(value, list | tuple):
+        for item in value:
+            yield from _local_files(item)
+    elif isinstance(value, str | Path) and not is_url(str(value)):
+        try:
+            path = Path(value).expanduser()
+            if path.is_file():
+                yield path
+        except (OSError, RuntimeError, ValueError):
+            return  # Arbitrary text can be too long for a filename or start with an unknown ~user.
+
+
+def _aliases_input(request: MediaRequest, target: Path) -> bool:
     """Compare file identities, including hard links and case-insensitive aliases."""
     if not target.is_file():
-        return
-    extras = (
-        value for key, value in request.params.items() if key.startswith(("mask", "tail", "last_frame", "end_frame"))
-    )
-    for source in (*request.images, *extras):
-        if not isinstance(source, str | Path) or is_url(str(source)):
-            continue
-        try:
-            if os.path.samefile(target, Path(source).expanduser()):
-                msg = f"Output and input are the same file: {target}"
-                raise BackendError(msg)
-        except FileNotFoundError:
-            continue
-        except OSError as err:
-            msg = f"Cannot compare input and output: {err}"
-            raise BackendError(msg) from err
+        return False
+    inputs = _local_files((request.images, CLI_PROMPT_FILE.get(), request.params))
+    try:
+        return any(os.path.samefile(target, source) for source in inputs)
+    except OSError as err:
+        msg = f"Cannot compare input and output: {err}"
+        raise BackendError(msg) from err
 
 
 def validate_output(request: MediaRequest) -> None:
     """Validate an explicit target, even on dry runs."""
     check_existing(request.output, request.overwrite)
-    if request.output:
-        _protect_inputs(request, request.output)
+    if request.output and _aliases_input(request, request.output):
+        msg = f"Output and input are the same file: {request.output}"
+        raise BackendError(msg)
 
 
 def prepare_output(request: MediaRequest) -> None:
@@ -148,9 +154,8 @@ def _publish(partial: Path, target: Path, *, overwrite: bool) -> Path:
     return target
 
 
-def download(url: str, stream: BinaryIO, *, limit: int, timeout: float) -> str:
-    """Bound both advertised and decoded bytes, with one deadline across attempts."""
-    deadline = time.monotonic() + timeout
+def download(url: str, stream: BinaryIO, *, limit: int, timeout: float = _http.READ_TIMEOUT) -> str:
+    """Bound advertised and decoded bytes. HTTPX applies the timeout to each network read."""
 
     def save(response: httpx.Response) -> str:
         stream.seek(0)
@@ -166,14 +171,13 @@ def download(url: str, stream: BinaryIO, *, limit: int, timeout: float) -> str:
             msg = f"Download exceeds the {limit} byte limit"
             raise BackendError(msg)
         for chunk in response.iter_bytes():
-            _http.remaining(deadline)
             if stream.tell() + len(chunk) > limit:
                 msg = f"Download exceeds the {limit} byte limit"
                 raise BackendError(msg)
             stream.write(chunk)
         return str(response.headers.get("content-type", "")).split(";")[0].strip().lower()
 
-    return _http.read(url, save, timeout=timeout, deadline=deadline)
+    return _http.read(url, save, timeout=timeout, include_error_body=False)
 
 
 def _write_item(item: str | bytes | Path, stream: BinaryIO) -> str:
@@ -197,7 +201,7 @@ def _write_item(item: str | bytes | Path, stream: BinaryIO) -> str:
     if not is_url(item):
         msg = "Expected a media URL, data URI, bytes or a local Path"
         raise BackendError(msg)
-    return download(item, stream, limit=MAX_OUTPUT_BYTES, timeout=_http.WRITE_TIMEOUT)
+    return download(item, stream, limit=MAX_OUTPUT_BYTES)
 
 
 def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count: int, *, verify_video: bool) -> Path:
@@ -216,17 +220,42 @@ def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count
             raise BackendError(msg)
         mime = detected or declared
         if not head or (
-            mime not in ("", "application/octet-stream") and not mime.startswith(("image/", "video/", "audio/"))
+            mime not in ("", "application/octet-stream", "binary/octet-stream")
+            and not mime.startswith(("image/", "video/", "audio/"))
         ):
             msg = f"Expected media, received {mime or 'nothing'}"
             raise BackendError(msg)
         fallback = ".mp4" if request.operation.endswith("v") else ".png"
         target = output_path(request, SUFFIXES.get(mime, fallback), index=index, count=count)
-        if request.overwrite:
-            _protect_inputs(request, target)
-        return _publish(partial, target, overwrite=request.overwrite)
+        try:
+            overwrite = request.overwrite and not target.is_dir() and not _aliases_input(request, target)
+        except BackendError:
+            overwrite = False  # If file identity changed or became unreadable, reserve a fresh name.
+        return _publish(partial, target, overwrite=overwrite)
     finally:
         partial.unlink(missing_ok=True)
+
+
+@dataclass
+class Recovery:
+    """Keep earlier jobs and intermediate results available during multi-stage generation."""
+
+    job_ids: list[str]
+    urls: set[str] = field(default_factory=set)
+
+
+@contextmanager
+def recover(*job_ids: str | None) -> Iterator[Recovery]:
+    """Report known jobs and unsaved results without swallowing Ctrl-C."""
+    state = Recovery([job_id for job_id in job_ids if job_id])
+    try:
+        yield state
+    except KeyboardInterrupt:
+        if state.job_ids:
+            logger.warning(redact(f"Interrupted. Fetch with query: {','.join(state.job_ids)}"))
+        if state.urls:
+            logger.warning(redact(f"Unsaved URLs: {' '.join(sorted(state.urls))}"))
+        raise
 
 
 def save_media(
@@ -236,6 +265,7 @@ def save_media(
     job_id: str | None = None,
     raw: Mapping[str, Any] | None = None,
     verify_video: bool = False,
+    recovery: Recovery | None = None,
 ) -> tuple[tuple[Path, ...], tuple[str, ...]]:
     """Save URLs, data URIs, local paths or raw bytes, and return ``(files, urls)`` for the result.
 
@@ -252,13 +282,17 @@ def save_media(
     if local:
         request = replace(request, images=request.images + local)
     files: list[Path] = []
-    for index, item in enumerate(items, start=1):
-        try:
-            files.append(_save_one(item, request, index, len(items), verify_video=verify_video))
-        except (BackendError, OSError) as err:
-            facts = [f"Generation finished, but output {index} was not saved: {err}"]
-            facts += [f"Job: {job_id}"] if job_id else []
-            facts += [f"Saved: {', '.join(map(str, files))}"] if files else []
-            facts += [f"URLs: {' '.join(urls)}"] if urls else []
-            raise BackendError("\n".join(facts)) from err
-    return tuple(files), urls
+    with nullcontext(recovery) if recovery else recover(job_id) as state:
+        state.urls.update(urls)
+        for index, item in enumerate(items, start=1):
+            try:
+                files.append(_save_one(item, request, index, len(items), verify_video=verify_video))
+            except (BackendError, OSError) as err:
+                facts = [f"Generation finished, but output {index} was not saved: {err}"]
+                facts += [f"Job: {job_id}"] if job_id else []
+                facts += [f"Saved: {', '.join(map(str, files))}"] if files else []
+                facts += [f"URLs: {' '.join(urls)}"] if urls else []
+                raise BackendError("\n".join(facts)) from err
+            if isinstance(item, str):
+                state.urls.discard(item)
+    return tuple(files), tuple(redact(url) for url in urls)

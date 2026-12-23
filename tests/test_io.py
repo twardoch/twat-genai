@@ -222,11 +222,12 @@ def test_save_media_when_local_path_then_copied(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
-def test_save_media_when_generated_name_aliases_input_then_refused(tmp_path):
+def test_save_media_when_generated_name_aliases_input_then_numbered(tmp_path):
     source = tmp_path / "cat-1.png"
     source.write_bytes(b"keep")
-    with pytest.raises(BackendError, match="same file"):
-        _io.save_media([PNG, PNG], request(prompt="cat", images=(str(source),), overwrite=True))
+    files, _ = _io.save_media([PNG, PNG], request(prompt="cat", images=(str(source),), overwrite=True))
+    assert files == (tmp_path / "cat-1-2.png", tmp_path / "cat-2.png")
+    assert [file.read_bytes() for file in files] == [PNG, PNG]
     assert source.read_bytes() == b"keep"
 
 
@@ -265,21 +266,27 @@ def test_download_when_oversize_then_refused_once(wire, tmp_path, monkeypatch, d
     assert list(tmp_path.iterdir()) == []
 
 
-def test_download_when_deadline_expires_then_cleaned_up(wire, tmp_path, monkeypatch):
-    from twat_genai.backends import _output
+@pytest.mark.parametrize("direction", ["input", "output"])
+def test_download_when_slow_but_progressing_then_finishes(wire, monkeypatch, direction):
+    from twat_genai.backends import _http
 
     now = [0]
-    monkeypatch.setattr(_output.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_http.time, "monotonic", lambda: now[0])
 
-    def slow(req):
-        now[0] += 10000
-        return httpx.Response(200, content=PNG)
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            for byte in PNG:
+                now[0] += 20
+                yield bytes([byte])
 
-    wire.handler = slow
-    with pytest.raises(BackendError, match="time limit"):
-        _io.save_media(["https://cdn.test/slow"], request())
+    wire.handler = lambda req: httpx.Response(200, stream=Slow())
+    url = "https://cdn.test/slow"
+    if direction == "input":
+        assert _io.read_media(url)[0] == PNG
+    else:
+        files, _ = _io.save_media([url], request())
+        assert files[0].read_bytes() == PNG
     assert len(wire.requests) == 1
-    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("status", [302, 403])
@@ -303,29 +310,31 @@ def test_download_when_redirect_or_error_then_body_not_buffered(wire, monkeypatc
             _io.read_media("https://cdn.test/a")
 
 
-def test_download_when_timeout_spends_budget_then_no_retry(wire, monkeypatch):
+def test_download_when_first_read_stalls_then_retried(wire, monkeypatch):
     from twat_genai.backends import _http
 
     now = [0]
     monkeypatch.setattr(_http.time, "monotonic", lambda: now[0])
 
     def timeout(req):
+        if now[0]:
+            return httpx.Response(200, content=PNG)
         now[0] += _http.READ_TIMEOUT
         raise httpx.ReadTimeout("slow")
 
     wire.handler = timeout
-    with pytest.raises(BackendError, match="time limit"):
-        _io.read_media("https://cdn.test/a")
-    assert len(wire.requests) == 1
+    assert _io.read_media("https://cdn.test/a")[0] == PNG
+    assert len(wire.requests) == 2
 
 
-def test_save_media_when_output_aliases_local_result_then_refused(tmp_path):
+def test_save_media_when_output_aliases_local_result_then_numbered(tmp_path):
     source = tmp_path / "source.png"
     source.write_bytes(PNG)
     target = tmp_path / "out.png"
     target.hardlink_to(source)
-    with pytest.raises(BackendError, match="same file"):
-        _io.save_media([source], request(output=target, overwrite=True))
+    files, _ = _io.save_media([source], request(output=target, overwrite=True))
+    assert files == (tmp_path / "out-2.png",)
+    assert files[0].read_bytes() == PNG
     assert target.samefile(source)
 
 
@@ -345,3 +354,69 @@ def test_image_file_when_video_then_rejected(tmp_path):
     source.write_bytes(b"0000ftypisom")
     with pytest.raises(BackendError, match="image"):
         _io.image_file(str(source))
+
+
+def test_save_media_when_nested_input_occupies_generated_name_then_next_free(tmp_path):
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"keep")
+    (tmp_path / "cat-2.png").touch()
+    params = {"references": [{"frames": [[source]]}]}
+    files, _ = _io.save_media([PNG], request(prompt="cat", output=tmp_path, overwrite=True, params=params))
+    assert files == (tmp_path / "cat-3.png",)
+    assert source.read_bytes() == b"keep"
+
+
+def test_save_media_when_binary_octet_stream_then_preserve_bytes(wire):
+    tiff = b"II*\x00\x08\x00\x00\x00"
+    wire.handler = lambda req: httpx.Response(200, content=tiff, headers={"content-type": "binary/octet-stream"})
+    files, _ = _io.save_media(["https://cdn.test/photo.tif"], request())
+    assert files[0].read_bytes() == tiff
+
+
+def test_save_media_when_short_keys_then_recovery_url_intact(wire, monkeypatch):
+    for value in ("x", "example", "secret88"):
+        monkeypatch.setenv("OPENAI_API_KEY", value)
+        _io.api_key("OPENAI_API_KEY")
+    wire.handler = lambda req: httpx.Response(403)
+    url = "https://cdn.example/box.png?sig=prefix-secret88&x=1"
+    with pytest.raises(BackendError) as caught:
+        _io.save_media([url], request())
+    assert url.replace("secret88", "***") in str(caught.value)
+    assert "secret88" not in str(caught.value)
+
+
+def test_save_media_when_unparsed_answer_has_long_recovery_url_then_keep_it():
+    url = "https://cdn.test/paid.png?signature=" + "a" * 2500
+    with pytest.raises(BackendError) as caught:
+        _io.save_media([], request(), raw={"result": {"media": url}})
+    assert url in str(caught.value)
+
+
+def test_save_media_when_generated_name_is_directory_then_move_to_next_name(tmp_path):
+    (tmp_path / "cat.png").mkdir()
+    files, _ = _io.save_media([PNG], request(prompt="cat", overwrite=True))
+    assert files == (tmp_path / "cat-2.png",)
+    assert (tmp_path / "cat.png").is_dir()
+
+
+def test_save_media_when_result_url_echoes_key_then_redact_only_key(wire, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "secret88")
+    key = _io.api_key("OPENAI_API_KEY")
+    wire.handler = lambda req: httpx.Response(200, content=PNG)
+    url = f"https://cdn.example/box.png?sig=prefix-{key}&x=1"
+    _, urls = _io.save_media([url], request())
+    assert urls == (url.replace(key, "***"),)
+
+
+def test_save_media_when_identity_check_fails_after_payment_then_keep_both(tmp_path, monkeypatch):
+    import os
+
+    def inaccessible(target, source):
+        raise PermissionError("cannot stat")
+
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"keep")
+    monkeypatch.setattr(os.path, "samefile", inaccessible)
+    files, _ = _io.save_media([PNG], request(prompt="cat", images=(str(source),), overwrite=True))
+    assert files == (tmp_path / "cat-2.png",)
+    assert source.read_bytes() == b"keep"

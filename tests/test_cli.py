@@ -242,3 +242,28 @@ def test_wire_when_launching_child_then_blocked():
 def test_generate_when_fire_separator_would_hide_flags_then_no_call(run, calls, args):
     code, out, _ = run(*args)
     assert (code, out, calls) == (1, "", []), "Fire separators must never hide safety flags"
+
+
+def test_generate_when_output_aliases_prompt_file_then_no_submission(run, tmp_path, wire):
+    source = tmp_path / "prompt.txt"
+    source.write_text("a cat")
+    target = tmp_path / "out.png"
+    target.hardlink_to(source)
+    code, _, err = run(
+        "generate", "t2i", "--backend=gemini", f"--prompt_file={source}", f"--output={target}", "--overwrite"
+    )
+    assert code == 1 and "same file" in err
+    assert not wire.requests and target.samefile(source)
+
+
+def test_generate_when_prompt_file_occupies_generated_name_then_preserve_it(run, tmp_path, wire, monkeypatch):
+    import httpx
+
+    source = tmp_path / "a-cat.png"
+    source.write_text("a cat")
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    wire.handler = lambda req: httpx.Response(200, json={"data": [{"b64_json": "YWJj"}]})
+    code, out, _ = run("generate", "t2i", "--backend=openai", f"--prompt_file={source}", "--overwrite")
+    assert code == 0 and json.loads(out)["files"] == [str(tmp_path / "a-cat-2.png")]
+    assert source.read_text() == "a cat"
+    assert json.loads(wire.requests[0].content) == {"prompt": "a cat", "model": "gpt-image-2"}

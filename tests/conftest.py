@@ -10,6 +10,7 @@ from io import BytesIO
 
 import httpx
 import pytest
+from loguru import logger
 
 from twat_genai.backends import _http, _secrets
 
@@ -112,3 +113,13 @@ def real_png(width: int, height: int, color: object = "red", mode: str = "RGB") 
     buffer = BytesIO()
     Image.new(mode, (width, height), color).save(buffer, "PNG")
     return buffer.getvalue()
+
+
+@pytest.fixture
+def warnings():
+    messages = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)

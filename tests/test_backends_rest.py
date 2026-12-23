@@ -318,3 +318,15 @@ def test_gemini_when_relight_invalid_then_no_request(wire, png_file, count, para
     with pytest.raises(BackendError, match=r"two images|quality|thinking"):
         generate("i2i", "test", backend="gemini", images=[png_file] * count, relight=True, dry_run=True, **params)
     assert not wire.requests
+
+
+def test_gemini_when_generated_name_matches_input_then_save_inline_result(wire, monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_KEY", "g-key")
+    source = tmp_path / "a-cat.png"
+    source.write_bytes(PNG + b"original")
+    wire.handler = gemini_answer({"inlineData": {"mimeType": "image/png", "data": B64}})
+    result = generate("i2i", "a cat", backend="gemini", images=source, overwrite=True)
+    assert result.files == (tmp_path / "a-cat-2.png",)
+    assert result.files[0].read_bytes() == PNG
+    assert source.read_bytes() == PNG + b"original"
+    assert len(wire.sent("POST")) == 1

@@ -29,7 +29,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - `query` checks once and saves completed media, including data URIs, with the same `output` and `overwrite` options as `generate`. It defaults to the current directory. New fal job IDs include the operation. Legacy IDs remain readable.
 - The CLI accepts backend options in a single `--params` JSON object. Unknown flags and invalid booleans stop generation before submission. Python retains `**params`.
 - fal requires a non-empty prompt even when the endpoint ignores it, including upscalers.
-- Local results can be copied from a `Path`. Remote input and result downloads have size and time limits. SVG results keep their extension and non-media responses are rejected.
+- Local results can be copied from a `Path`. Remote input and result downloads retain their size limits and time out after 60 seconds without data. SVG results keep their extension. Downloads accept both `binary/octet-stream` and `application/octet-stream`.
 - A paid job is submitted exactly once. Reads and polls are tried at most three times. If the answer to a submission is lost, the error says that the job may have been accepted.
 - Existing files are never replaced without `overwrite`. An explicit output path is checked before submission; generated names move to the next free number. Downloads are written to a temporary file and renamed.
 - Errors after submission include the job ID, the saved files and the result URLs.
@@ -41,10 +41,11 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
-- Authenticated reads drop caller headers on every redirect. Read-only POST polls can retry but cannot redirect. Known API keys are redacted from errors, logs, dry runs and response metadata. Downloads and redirects are refused when a credential, path segment or query value in the URL matches a known key.
+- Authenticated reads drop caller headers on every redirect. Read-only POST polls can retry but cannot redirect. Keys of at least eight characters are redacted from errors, logs, dry runs and results. Long recovery URLs stay intact apart from the key itself. Downloads and redirects are refused when a credential, path segment or query value in the URL matches a registered key.
 - Pollinations generation uses a single GET, with no redirects or retries. The test suite blocks unmocked child processes, including Python launches, and checks core-only CLI imports in-process.
-- Temporary polling outages return resumable IDs. Interrupting a fal wait logs the IDs. Seam warnings preserve uncertain submission outcomes, and unreadable paid answers retain redacted evidence.
-- Output paths that alias input images, masks or tail frames are refused even with overwrite enabled.
+- Temporary polling outages return resumable IDs. Ctrl-C reports known job IDs and finished, unsaved URLs, including the original fal outpaint during a seam repaint. Seam warnings preserve uncertain submission outcomes, and unreadable paid answers retain redacted evidence.
+- Explicit outputs that alias images, prompt files or local files in nested options are refused before submission. A finished result gets a free numbered name if it would replace an input or its own local source, even with overwrite enabled.
+- Offline verification passed 442 tests covering output collisions, input aliases, stalled and slow downloads, recovery URLs, interruptions and media types.
 - Results that arrived as base64 (OpenAI), `inlineData` (Gemini) or raw bytes (Chutes) were discarded after being paid for.
 - fal image sizes were sent in fields that the FLUX endpoints do not have, and were ignored.
 - fal submissions no longer go through the SDK, which repeats a failed POST up to ten times.

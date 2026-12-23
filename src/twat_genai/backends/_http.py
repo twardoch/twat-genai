@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from twat_genai.backends._secrets import SECRETS, redact
+from twat_genai.backends._secrets import SECRETS, is_url, redact
 from twat_genai.backends.base import BackendError
 
 READ_ATTEMPTS = 3
@@ -114,7 +114,9 @@ def submit(
 
 def submission_error(response: httpx.Response, error: BackendError) -> BackendError:
     """Keep evidence when a successful submission returned an unreadable answer."""
-    detail = redact(response.text)[:ERROR_CHARS]
+    detail = redact(response.text)
+    if not is_url(detail.strip()):
+        detail = detail[:ERROR_CHARS]
     evidence = "" if not detail or repr(detail) in str(error) else f": {detail}"
     return BackendError(f"{error}{evidence}\n{MAYBE_ACCEPTED}")
 
@@ -128,15 +130,6 @@ def submit_json(url: str, *, headers: Mapping[str, str], **kwargs: Any) -> dict[
         raise submission_error(response, err) from err
 
 
-def remaining(deadline: float) -> float:
-    """Stop a download once the shared transfer budget runs out."""
-    seconds = deadline - time.monotonic()
-    if seconds <= 0:
-        msg = "Download exceeded its time limit"
-        raise BackendError(msg)
-    return seconds
-
-
 @contextmanager
 def _stream(
     client: httpx.Client,
@@ -144,7 +137,6 @@ def _stream(
     url: str,
     headers: Mapping[str, str] | None,
     json: Any,
-    deadline: float | None,
 ) -> Iterator[httpx.Response]:
     """Close redirects without buffering their bodies. Never forward a body or caller credentials."""
     target = httpx.URL(url)
@@ -155,10 +147,7 @@ def _stream(
         if SECRETS.intersection(values):
             msg = "Refusing a URL containing an API credential"
             raise BackendError(msg)
-        timeout = remaining(deadline) if deadline is not None else client.timeout
-        with client.stream(
-            method, target, headers=headers, json=json, timeout=timeout, follow_redirects=False
-        ) as response:
+        with client.stream(method, target, headers=headers, json=json, follow_redirects=False) as response:
             if method.upper() != "GET" or json is not None or response.next_request is None:
                 yield response
                 return
@@ -176,7 +165,7 @@ def read[T](
     timeout: float = READ_TIMEOUT,
     method: str = "GET",
     json: Any = None,
-    deadline: float | None = None,
+    include_error_body: bool = True,
 ) -> T:
     """Read ``url`` and return ``use(response)``, retrying temporary failures.
 
@@ -188,9 +177,9 @@ def read[T](
 
     for attempt in range(1, READ_ATTEMPTS + 1):
         try:
-            with new_client(timeout) as client, _stream(client, method, url, headers, json, deadline) as response:
+            with new_client(timeout) as client, _stream(client, method, url, headers, json) as response:
                 if response.status_code not in RETRY_STATUSES or attempt == READ_ATTEMPTS:
-                    _check(response, url, reading=True, include_body=deadline is None)
+                    _check(response, url, reading=True, include_body=include_error_body)
                     return use(response)
                 problem = f"HTTP {response.status_code}"
         except httpx.HTTPError as err:
@@ -202,8 +191,7 @@ def read[T](
             msg = "The provider or caller supplied an invalid URL"
             raise BackendError(msg) from err
         logger.debug(f"{method} {_place(url)}: {problem}, attempt {attempt}")
-        delay = 2.0**attempt
-        sleep(delay if deadline is None else min(delay, remaining(deadline)))
+        sleep(2.0**attempt)
     raise AssertionError  # the last attempt always returns or raises
 
 

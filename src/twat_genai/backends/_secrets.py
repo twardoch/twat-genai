@@ -10,6 +10,11 @@ SECRETS: set[str] = set()
 RAW_STRING_CHARS = 2000
 
 
+def is_url(source: str) -> bool:
+    """Tell http(s) URLs from local paths."""
+    return source[:8].lower().startswith(("http://", "https://"))
+
+
 def redact(text: str) -> str:
     """Replace longer keys first in case one is a prefix of another."""
     for secret in sorted(SECRETS, key=len, reverse=True):
@@ -27,6 +32,6 @@ def compact(value: Any, *, shorten: bool = True) -> Any:
         return [compact(item, shorten=shorten) for item in value]
     if isinstance(value, str):
         value = redact(value)
-        if shorten and len(value) > RAW_STRING_CHARS:
+        if shorten and len(value) > RAW_STRING_CHARS and not is_url(value):
             return f"{value[:40]}… ({len(value)} characters)"
     return value

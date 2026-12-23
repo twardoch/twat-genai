@@ -107,23 +107,28 @@ def _generate(
         params: Backend options as a JSON object, e.g. '{"size":"1024x768","seed":7}'.
     """
     from twat_genai.backends._io import combine_prompt
+    from twat_genai.backends._output import CLI_PROMPT_FILE
 
     _set_log_level("DEBUG" if verbose else "WARNING")
     if not backend:
         names = ", ".join(entry["name"] for entry in list_backends(operation))
         msg = f"Choose a --backend for {operation}: {names}"
         raise BackendError(msg)
-    result = api.generate(
-        operation,
-        combine_prompt(prompt, prompt_file),
-        backend=backend,
-        images=_image_list(images),
-        model=model,
-        output=output,
-        overwrite=overwrite,
-        dry_run=dry_run,
-        **(params or {}),
-    )
+    token = CLI_PROMPT_FILE.set(prompt_file)
+    try:
+        result = api.generate(
+            operation,
+            combine_prompt(prompt, prompt_file),
+            backend=backend,
+            images=_image_list(images),
+            model=model,
+            output=output,
+            overwrite=overwrite,
+            dry_run=dry_run,
+            **(params or {}),
+        )
+    finally:
+        CLI_PROMPT_FILE.reset(token)
     _print_result(result)
 
 

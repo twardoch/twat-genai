@@ -56,7 +56,7 @@ twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,las
 | `--images` | A path or URL; several as `a.png,b.png` or `'["URL1","URL2"]'` |
 | `--model` | An ID or alias from `models`; the default depends on the backend |
 | `--output` | A file or a directory; a path without a suffix is a directory |
-| `--overwrite` | Allow replacing existing files, except input images, masks and tail frames |
+| `--overwrite` | Allow replacing existing files, except local inputs |
 | `--dry_run` | Show the payload without a key, upload or submission |
 | `--verbose` | Log debug messages to stderr |
 | `--params` | Backend parameters as one JSON object, e.g. `'{"seed":7,"quality":"high"}'` |
@@ -77,7 +77,11 @@ twat-genai query quotio-grok t2v:REQUEST_ID --output clip.mp4
 
 `query BACKEND JOB_ID [--output PATH] [--overwrite]` checks once and never submits. It saves finished media under the same rules as `generate`, defaulting to the current directory. The JSON includes `files`, any public `urls` and the `job_id` of any jobs still running. A polling outage during generation also returns a resumable ID. If a lookup fails, retry `query` with that ID.
 
-URL downloads are limited to 100 MiB per input and 4 GiB per result. The transfer time budgets are 60 seconds and 300 seconds respectively.
+An explicit output that points to an input stops generation before submission, even with `--overwrite`. This includes the prompt file, images and local files in nested options. If a generated name would replace an input, the result gets the next free name, such as `a-cat-2.png`.
+
+URL downloads are limited to 100 MiB per input and 4 GiB per result. Each network read can wait up to 60 seconds. A download that keeps making progress has no overall time limit.
+
+Ctrl-C reports known job IDs and the URLs of finished results still to save. Keep these links private. Signed URLs stay intact except for known API keys of at least eight characters.
 
 ## Python
 

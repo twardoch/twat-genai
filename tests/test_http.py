@@ -198,3 +198,31 @@ def test_read_when_short_key_occurs_in_hostname_then_public_url_still_works(wire
     _io.api_key("QUOTIO_API_KEY")
     wire.handler = lambda request: httpx.Response(200, json={"status": "done"})
     assert _http.get_json("https://cdn.test/latest/movie") == {"status": "done"}
+
+
+def test_download_when_result_stalls_then_read_timeout_on_each_attempt(wire, monkeypatch, tmp_path):
+    from twat_genai.backends import _io
+    from twat_genai.backends.base import MediaRequest
+
+    class Stalled(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("stalled")
+
+    monkeypatch.setattr(
+        _http, "new_client", lambda timeout: httpx.Client(timeout=timeout, transport=httpx.MockTransport(wire))
+    )
+    wire.handler = lambda request: httpx.Response(200, stream=Stalled())
+    with pytest.raises(BackendError, match="ReadTimeout"):
+        _io.save_media([URL], MediaRequest("t2v", "cat"))
+    assert [req.extensions["timeout"]["read"] for req in wire.requests] == [_http.READ_TIMEOUT] * 3
+    assert list(tmp_path.iterdir()) == [], "a stalled result must leave no partial file"
+
+
+def test_submit_json_when_answer_is_a_long_result_url_then_preserve_it(wire):
+    url = "https://cdn.test/paid.png?sig=" + "a" * 2500
+    wire.handler = lambda req: httpx.Response(200, text=url)
+    with pytest.raises(BackendError) as caught:
+        _http.submit_json(URL, headers={})
+    assert url in str(caught.value)
+    assert len(wire.requests) == 1

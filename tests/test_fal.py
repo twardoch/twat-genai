@@ -10,7 +10,6 @@ from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
-from loguru import logger
 from PIL import Image
 
 from tests.conftest import PNG, real_png
@@ -34,7 +33,7 @@ class Queue:
         if request.url.host == "cdn.test":
             assert "authorization" not in request.headers, "the key must not go to the CDN"
             return httpx.Response(200, content=PNG)
-        assert request.headers["authorization"] == "Key f-key"
+        assert request.headers["authorization"] == "Key fal-test-key"
         path = request.url.path.strip("/")
         if request.method == "POST":
             if len(self.payloads) >= self.refuse_after:
@@ -51,19 +50,9 @@ class Queue:
 
 @pytest.fixture
 def queue(wire, monkeypatch) -> Queue:
-    monkeypatch.setenv("FAL_KEY", "f-key")
+    monkeypatch.setenv("FAL_KEY", "fal-test-key")
     wire.handler = Queue()
     return wire.handler
-
-
-@pytest.fixture
-def warnings():
-    messages = []
-    sink = logger.add(messages.append, level="WARNING")
-    try:
-        yield messages
-    finally:
-        logger.remove(sink)
 
 
 @pytest.fixture
@@ -277,7 +266,7 @@ def test_i2i_when_upload_fails_then_nothing_submitted(queue, monkeypatch, png_fi
     monkeypatch.setitem(sys.modules, "fal_client", SimpleNamespace(SyncClient=broken))
     with pytest.raises(BackendError, match="nothing was submitted: disk") as caught:
         generate("i2i", "a", backend="fal", images=png_file)
-    assert "f-key" not in str(caught.value)
+    assert "fal-test-key" not in str(caught.value)
     assert queue.payloads == []
 
 
@@ -483,3 +472,47 @@ def test_lora_library_when_twat_os_has_one_then_used(monkeypatch, tmp_path):
     assert loras.library_path() == loras.BUNDLED_LIBRARY
     (tmp_path / "loras.json").write_text("{}")
     assert loras.library_path() == tmp_path / "loras.json"
+
+
+@pytest.mark.parametrize("stage", ["submission", "collection", "download"])
+def test_expanded_jobs_when_interrupted_then_report_known_ids_and_unsaved_urls(queue, wire, warnings, stage):
+    def respond(req):
+        if (
+            (stage == "submission" and req.method == "POST" and len(queue.payloads) == 1)
+            or (stage == "collection" and req.url.path.endswith("/r2/status"))
+            or (stage == "download" and req.url.path == "/2.png")
+        ):
+            raise KeyboardInterrupt
+        return queue(req)
+
+    wire.handler = respond
+    with pytest.raises(KeyboardInterrupt):
+        generate("t2i", "{a,b,c}", backend="fal", expand=True)
+    message = "".join(warnings)
+    assert "t2i:fal-ai/flux-lora/r1" in message
+    if stage != "submission":
+        assert "t2i:fal-ai/flux-lora/r2" in message and "t2i:fal-ai/flux-lora/r3" in message
+    if stage == "collection":
+        assert f"{CDN}/1.png" in message
+    if stage == "download":
+        assert f"{CDN}/1.png" not in message
+        assert f"{CDN}/2.png" in message and f"{CDN}/3.png" in message
+
+
+@pytest.mark.parametrize("stage", ["seam", "download"])
+def test_outpaint_when_interrupted_then_report_both_jobs_and_finished_urls(
+    queue, uploads, photo, warnings, wire, stage
+):
+    def respond(req):
+        if req.url.path.endswith("/r2/status" if stage == "seam" else "/2.png"):
+            raise KeyboardInterrupt
+        return queue(req)
+
+    wire.handler = respond
+    with pytest.raises(KeyboardInterrupt):
+        generate("i2i", "beach", backend="fal", images=photo, model="outpaint-bria", size="200x100", border=10)
+    message = "".join(warnings)
+    assert "i2i:fal-ai/bria/expand/r1" in message and "i2i:fal-ai/bria/genfill/r2" in message
+    assert f"{CDN}/1.png" in message
+    if stage == "download":
+        assert f"{CDN}/2.png" in message

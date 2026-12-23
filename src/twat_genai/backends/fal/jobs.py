@@ -12,10 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from loguru import logger
-
 from twat_genai.backends import _http, _io
-from twat_genai.backends._secrets import redact
 from twat_genai.backends.base import BackendError, Operation
 from twat_genai.backends.fal.catalog import MODELS
 
@@ -38,9 +35,11 @@ def submit(operation: Operation, endpoint: str, payload: dict[str, Any]) -> str:
     return f"{operation}:{endpoint}/{request_id}"
 
 
-def submit_all(operation: Operation, endpoint: str, payloads: Sequence[dict[str, Any]]) -> list[str]:
+def submit_all(
+    operation: Operation, endpoint: str, payloads: Sequence[dict[str, Any]], recovery: _io.Recovery
+) -> list[str]:
     """Queue several jobs; if one is refused, report the IDs of those already accepted."""
-    job_ids: list[str] = []
+    job_ids = recovery.job_ids
     for payload in payloads:
         try:
             job_ids.append(submit(operation, endpoint, payload))
@@ -49,7 +48,7 @@ def submit_all(operation: Operation, endpoint: str, payloads: Sequence[dict[str,
                 raise
             msg = f"{err}\nAlready submitted, fetch with query: {','.join(job_ids)}"
             raise BackendError(msg) from err
-    return job_ids
+    return job_ids.copy()
 
 
 def split_id(job_id: str) -> tuple[Operation, str, str]:
@@ -96,7 +95,7 @@ class Collected:
     failed: dict[str, BackendError] = field(default_factory=dict)
 
 
-def collect(job_ids: Sequence[str], timeout: float | None) -> Collected:
+def collect(job_ids: Sequence[str], timeout: float | None, recovery: _io.Recovery) -> Collected:
     """Wait up to ``timeout`` seconds overall, or fetch once and propagate read errors for query."""
     collected = Collected()
     deadline = time.monotonic() + (timeout or 0)
@@ -106,9 +105,6 @@ def collect(job_ids: Sequence[str], timeout: float | None) -> Collected:
                 output = fetch(job_id)
             else:
                 output = _http.poll(lambda job_id=job_id: fetch(job_id), timeout=deadline - time.monotonic())  # type: ignore[misc]
-        except KeyboardInterrupt:
-            logger.warning(redact(f"Interrupted. Fetch with query: {','.join(job_ids)}"))
-            raise
         except _http.ReadError:
             raise
         except BackendError as err:
@@ -118,6 +114,7 @@ def collect(job_ids: Sequence[str], timeout: float | None) -> Collected:
             collected.running.append(job_id)
         else:
             collected.done[job_id] = output
+            recovery.urls.update(url for url in _io.media_items(output) if _io.is_url(url))
     return collected
 
 
