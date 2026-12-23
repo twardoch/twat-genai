@@ -32,7 +32,7 @@ email = "adam+github@twardoch.com"
 fal = [
   "fal-client>=0.5.9", # uploads of local input images
   "Pillow>=11.2.1",    # upscaling and outpainting inputs
-  "twat-os>=2.7.5",    # location of a personal LoRA library
+  "twat-os>=3.0.0",    # location of a personal LoRA library
 ]
 # The openai and gemini backends call REST APIs through httpx, so they need no SDK.
 openai = []
