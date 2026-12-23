@@ -89,13 +89,6 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - Implicit `.env` loading. Export the keys, or run `uv run --env-file .env twat-genai …`.
 - Direct dependency on `fire` and dependencies `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
 
-### Verification
-
-- After the account backends and host launcher migration, 675 offline tests passed with 92% coverage. Mocked commands and HTTP covered every supported operation, exact service dispatch, uploads, credit checks, timeouts and recovery after failed downloads. Ruff lint, formatting and strict mypy passed. Live account access was excluded.
-
-- The shared backend review added offline regressions for redirects, key handling, paid submissions, resumable jobs, transfer limits, output protection, Fire options and child processes. All 281 tests passed with 97% coverage. Ruff lint, formatting and strict mypy passed.
-- After adding the seven API backends, 415 offline tests passed with 96% coverage. The suite exercised mocked provider traffic, multipart edits, relighting, polling timeouts and one-shot job lookups. Ruff lint, formatting and strict mypy passed.
-
 ## [Unreleased]
 
 ### Added
