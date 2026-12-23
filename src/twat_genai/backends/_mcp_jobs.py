@@ -1,15 +1,31 @@
 # this_file: src/twat_genai/backends/_mcp_jobs.py
-"""Poll account jobs without replaying submissions or discarding completed siblings."""
+"""Poll account jobs without replaying submissions or discarding completed siblings.
+
+Every requested job ends as exactly one of saved, failed or pending. Pending means that the returned
+token names it. A submission reply is final only for jobs with saved media; other jobs stay pending.
+"""
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from twat_genai.backends import _http, _io
-from twat_genai.backends._mcp_results import Data, Status, job_ids, media, states_of, unfinished
+from twat_genai.backends._mcp_match import Match, match
+from twat_genai.backends._mcp_results import (
+    GENERIC,
+    HANDLES,
+    Data,
+    Status,
+    field_ids,
+    media,
+    result_failed,
+    running_rows,
+    states_of,
+)
 from twat_genai.backends._secrets import compact, redact
 from twat_genai.backends.base import BackendError, MediaRequest, MediaResult, Operation
 
@@ -17,15 +33,12 @@ if TYPE_CHECKING:
     from twat_genai.backends._mcp import CLIBackend
 
 
-def _states(backend: CLIBackend, reply: Data, job: str) -> list[Status]:
+def _states(backend: CLIBackend, reply: Data) -> list[Status]:
     states = [
         state
         for layer in reply.get("reports", [reply])
         for state in states_of(layer, backend.completed_states, backend.status_rows)
     ]
-    rows = [s for s in states if s.position]
-    if backend.batch_status and rows and reply.get("allTerminal") and len(rows) != len(job.split(",")):
-        states.append(Status("failed", "incomplete", {"received": len(rows)}))
     if reply.get("allTerminal") is False and not any(s.outcome == "running" for s in states):
         states.append(Status("running", "running", reply))
         states = [s for s in states if s.outcome != "unreadable"]
@@ -34,60 +47,146 @@ def _states(backend: CLIBackend, reply: Data, job: str) -> list[Status]:
     return states
 
 
-def _read(backend: CLIBackend, job: str, op: Operation) -> list[Status]:
+def _match(backend: CLIBackend, asked: list[str], requested: list[str], reply: Data, states: list[Status]) -> Match:
+    """Name the lookup and the row in each state, then match the reply to jobs."""
+    name = ",".join(asked)
+    found = match(
+        asked, reply, states, requested=requested, plain=backend.plain_id, id_field=getattr(backend, "status_field", "")
+    )
+
+    def label(states: list[Status]) -> list[Status]:
+        return [s._replace(label=f"{name} item {s.position}" if s.position else name or backend.name) for s in states]
+
+    return Match({job: label(own) for job, own in found.own.items()}, label(found.loose), label(found.others))
+
+
+def _read(backend: CLIBackend, job: str, op: Operation) -> tuple[Data, list[Status]]:
     reply = backend.lookup(job, op)
-    states = _states(backend, reply, job)
+    states = _states(backend, reply)
+    if backend.status_rows and reply.get(backend.status_rows) == []:
+        return reply, [s for s in states if s.outcome != "unreadable"]  # It names no job yet.
     if all(s.outcome == "unreadable" for s in states):
         msg = f"Unreadable status for {job}: {compact(reply)}"
         raise _http.ReadError(msg)
-    return states
+    return reply, states
 
 
-def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float) -> dict[str, list[Status]]:
-    answers: dict[str, list[Status]] = {}
+def _running(states: list[Status]) -> bool:
+    """A job that no reply has mentioned still counts as running."""
+    return not states or any(s.outcome == "running" for s in states)
+
+
+def _unfinished(job: str, states: list[Status], plain: Callable[[str], str] = str) -> list[str]:
+    """Jobs in a submission reply that need a status lookup, because media has not arrived."""
+    jobs = job.split(",")
+    own = match(jobs, {}, states, plain=plain).own
+    return [k for k in jobs if _running(own[k]) or not any(s.outcome == "completed" and media(s.body) for s in own[k])]
+
+
+def _identity(state: Status) -> str:
+    return str(state.body.get("id") or state.body.get("identifier") or "")
+
+
+def _name(state: Status) -> str:
+    """Tell rows for other jobs apart, however often polls repeat them."""
+    return next(iter(field_ids(state.body, (*HANDLES, *GENERIC))), str(state.body))
+
+
+def _links(state: Status) -> list[str]:
+    return [url.partition("?")[0] for url in media(state.body)]
+
+
+def _merge(new: list[Status], old: list[Status]) -> list[Status]:
+    """Keep finished outputs that a later reply leaves out. A link that was signed again is the same output."""
+
+    def same(a: Status, b: Status) -> bool:
+        if _identity(a) or _identity(b):
+            return _identity(a) == _identity(b)
+        return a.position == b.position and _links(a) == _links(b)
+
+    finished = [s for s in new if s.outcome == "completed"]
+    return new + [s for s in old if s.outcome == "completed" and not any(same(s, n) for n in finished)]
+
+
+def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, seed: Match) -> Match:
+    """Ask only about unfinished jobs until each has an answer, one fails or the time is up."""
+    own, loose = dict(seed.own), seed.loose
+    others = {_name(s): s for s in seed.others}
 
     def check() -> bool | None:
-        for job in ids:
-            previous = answers.get(job, [])
-            if previous and all(s.outcome != "running" for s in previous):
-                continue
+        nonlocal loose
+        waiting = [job for job in ids if _running(own[job])]
+        for asked in [waiting] if backend.batch_status else [[job] for job in waiting]:
             try:
-                states = _http.retry_read(partial(_read, backend, job, op))
+                reply, states = _http.retry_read(partial(_read, backend, ",".join(asked), op))
             except _http.ReadError as exc:
-                states = [Status("unreadable", "unreadable", {"error": str(exc)})]
+                reply, states = {}, [Status("unreadable", "unreadable", {"error": str(exc)})]
             except BackendError as exc:
-                states = [Status("failed", "error", {"error": str(exc)})]
-            answers[job] = states + [s for s in previous if s.outcome == "completed" and s not in states]
-        outcomes = {s.outcome for states in answers.values() for s in states}
-        return None if "running" in outcomes and not outcomes.intersection({"failed", "unreadable"}) else True
+                reply, states = {}, [Status("failed", "error", {"error": str(exc)})]
+            found = _match(backend, asked, ids, reply, states)
+            for job, answers in found.own.items():
+                if answers and _running(own[job]):
+                    own[job] = _merge(answers, own[job])
+            loose = _merge(found.loose, loose)
+            others.update({_name(s): s for s in found.others})
+        outcomes = {s.outcome for states in (*own.values(), loose) for s in states}
+        return None if any(map(_running, own.values())) and not outcomes & {"failed", "unreadable"} else True
 
     _http.poll(check, timeout=timeout, interval=5)
-    return answers
+    if not any(map(_running, own.values())):
+        # Every job has its own answer, so finished media beyond those is not ours.
+        ours = {link for states in own.values() for s in states for link in _links(s)}
+        others.update({_name(s): s for s in loose if s.outcome == "completed" and not ours.intersection(_links(s))})
+        loose = [s for s in loose if s.outcome == "failed"]
+    return Match(own, loose, list(others.values()))
 
 
-def _unfinished(job: str, states: list[Status]) -> list[str]:
-    """Narrow a batch only when its rows identify the finished jobs."""
-    parts = job.split(",")
-    rows = _by_job(parts, states)
-    return [k for k in parts if k not in rows or rows[k].outcome != "completed" or not media(rows[k].body)] or parts
+def _digest(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _by_job(parts: list[str], states: list[Status]) -> dict[str, Status]:
-    """Match rows by ID, then by position if the reply has one row for each job."""
-    rows = [s for s in states if s.position]
-    named: dict[str, Status] = {}
-    unnamed = []
-    for row in rows:
-        key = next((candidate for candidate in job_ids(row.body) if candidate in parts), None)
-        if key is None:
-            # A row that names another job says nothing about ours.
-            if not job_ids(row.body, fallback=False):
-                unnamed.append(row)
-        elif key not in named or row.outcome != "completed":
-            named[key] = row
-    if len(rows) == len(parts):
-        named.update(zip([key for key in parts if key not in named], unnamed, strict=False))
-    return named
+class Outputs(NamedTuple):
+    items: dict[str, str | Path]  # by a hash that stays the same when a link is signed again
+    words: list[str]  # why the job is still open
+    open: bool
+    empty: bool  # finished, but without media
+
+
+def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation, *, submission: bool) -> Outputs:
+    """Fetch one job's finished outputs and report its failures."""
+    items: dict[str, str | Path] = {}
+    words = [] if states or submission else ["missing"]
+    still_open, empty = not states, False
+    failures = backend._failures
+    for state in states:
+        if state.outcome == "failed":
+            failures.append(f"{state.label} failed: {compact(state.body)}")
+        elif state.outcome != "completed":
+            still_open = True
+            if state.outcome == "running" or not submission:
+                words.append(state.word)
+        else:
+            try:
+                found = backend.items(state.body, job, op)
+            except _http.ReadError:
+                still_open = True
+                words.append("unreadable")
+                continue
+            except (BackendError, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError) as exc:
+                still_open = still_open or submission
+                failures.append(f"{state.label}: {exc}")
+                continue
+            if not found:
+                failures.append(f"No media for {state.label}: {compact(state.body)}")
+                if not result_failed(state.body):
+                    still_open = empty = True
+            for item in found:
+                identity = _identity(state)
+                key = f"{job}/{identity}" if identity and len(found) == 1 else str(item)
+                if items.get(_digest(key), item) != item:
+                    key = str(item)  # Two rows share an ID, so it does not name one output.
+                items[_digest(key)] = item
+    return Outputs(items, words, still_open, empty)
 
 
 def collect(
@@ -96,70 +195,46 @@ def collect(
     op = request.operation
     job_key, _, markers = ",".join(ids).partition("#saved=")
     ids = job_key.split(",") if job_key else []
-    initial = _states(backend, data, job_key)
-    use_initial = not token or timeout is None or any(s.outcome in ("failed", "completed") for s in initial)
-    if use_initial:
-        rows = _by_job(ids, initial) if len(ids) > 1 else {}
-        complete = "reports" not in data and len(rows) == len(ids) == len(initial)
-        answers = {job: [rows[job]._replace(position=None)] for job in ids} if complete else {job_key: initial}
-        # A finished reply needs no second look if it is one report and covers every job.
-        settled = (
-            "reports" not in data
-            and not unfinished(data)
-            and any(s.outcome == "completed" for s in initial)
-            and (len(ids) < 2 or complete)
-            and all(set(job_ids(s.body, fallback=False)) <= set(ids) for s in initial)
-        )
-    else:
-        answers = _wait(backend, [job_key] if backend.batch_status else ids, op, timeout)
-        jobs = {
-            job: states[0].body if len(states) == 1 else [s.body for s in states] for job, states in answers.items()
+    initial = [*_states(backend, data), *(running_rows(data) if ids else [])]
+    found = _match(backend, ids, ids, data, initial)
+    outcomes = {s.outcome for states in (*found.own.values(), found.loose) for s in states}
+    # Separate reports, or finished rows for other jobs, do not prove that this media is the final result.
+    unclear = "reports" in data or any(s.outcome != "failed" for s in found.others)
+    submission = (
+        not ids
+        or timeout is None
+        or "failed" in outcomes
+        or (unclear and "completed" in outcomes)
+        or not _unfinished(job_key, initial, backend.plain_id)
+    )
+    if not submission and timeout is not None:
+        # A finished job without media needs a lookup like any other.
+        ready = {
+            job: [s for s in own if s.outcome == "running" or (s.outcome == "completed" and media(s.body))]
+            for job, own in found.own.items()
         }
-        data = {"jobs": jobs}
+        found = _wait(backend, ids, op, timeout, found._replace(own=ready))
+        bodies = {job: [s.body for s in own] for job, own in found.own.items() if own}
+        jobs = {job: rows[0] if len(rows) == 1 else rows for job, rows in bodies.items()}
+        data = {**({"submission": data} if data else {}), "jobs": jobs}
 
     failures = backend._failures
+    failures.extend(
+        f"{s.label} {'failed' if s.outcome == 'failed' else 'matches no requested job, not saved'}: {compact(s.body)}"
+        for s in found.others
+    )
     saved = set(markers.split(".")) if markers else set()
-    files_to_save: list[str | Path] = []
-    waiting = []
-    pending = []
-    for job, states in answers.items():
-        fresh: dict[str, str | Path] = {}
-        resume = use_initial and bool(token) and not settled
-        rows = [s for s in states if s.position]
-        if backend.batch_status and rows and not any(s.word == "incomplete" for s in states):
-            resume = resume or len(rows) < len(job.split(","))
-        for state in states:
-            label = f"{job} item {state.position}" if state.position else job or backend.name
-            if state.outcome == "failed":
-                failures.append(f"{label} failed: {compact(state.body)}")
-                continue
-            if state.outcome != "completed":
-                resume = True
-                if state.outcome == "running" or not use_initial:
-                    waiting.append(state.word)
-                continue
-            try:
-                items = backend.items(state.body, job, op)
-                if not items:
-                    resume = resume or (use_initial and bool(token))
-                    failures.append(f"No media for {label}: {compact(state.body)}")
-                for item in items:
-                    identity = state.body.get("id") or state.body.get("identifier")
-                    key = f"{job}/{identity}" if identity and len(items) == 1 else str(item)
-                    fresh[hashlib.sha256(key.encode()).hexdigest()] = item
-            except _http.ReadError:
-                resume = True
-                waiting.append("unreadable")
-            except (BackendError, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError) as exc:
-                resume = resume or (use_initial and bool(token))
-                failures.append(f"{label}: {exc}")
-        files_to_save.extend(item for key, item in fresh.items() if key not in saved)
-        if resume and job:
-            parts = _unfinished(job, states) if backend.batch_status else [job]
-            pending.extend(parts)
-            if job == ",".join(parts):
-                saved.update(fresh)
+    results = {job: _outputs(backend, job, own, op, submission=submission) for job, own in found.own.items()}
+    if found.loose:
+        results[""] = _outputs(backend, "", found.loose, op, submission=submission)
+    pending = [job for job, r in results.items() if job and (r.open or (submission and (unclear or not r.items)))]
+    empty = {job for job, r in results.items() if r.empty}
+    waiting = list(dict.fromkeys(word for r in results.values() for word in r.words))
+    files_to_save = [item for r in results.values() for key, item in r.items.items() if key not in saved]
+    # A pending job may repeat finished outputs. Remember them without putting signed URLs in the token.
+    saved.update(key for job, r in results.items() if job in pending or not job for key in r.items)
 
+    failures[:] = dict.fromkeys(failures)
     if not token and not files_to_save and not failures:
         msg = f"Returned no job ID: {compact(data)}. {_http.MAYBE_ACCEPTED}"
         raise BackendError(msg)
@@ -168,13 +243,13 @@ def collect(
     items = list(dict.fromkeys(files_to_save))
     files, urls = _io.save_media(items, request, job_id=token, failures=failures) if items else ((), ())
     if failures:
-        if len(files) != len(items) or not (files or pending):
+        worth_returning = files or (pending if submission else set(pending) - empty)
+        if len(files) != len(items) or not worth_returning:
             if files:
                 failures.append(f"Saved: {', '.join(map(str, files))}")
             raise BackendError("\n".join(failures))
         data["failures"] = [f"Job {token or backend.name}: {failure}" for failure in failures]
     remaining = ",".join(pending)
-    # A single handle may return cumulative rows. Never put signed URLs in a token.
     if remaining and saved:
         remaining += "#saved=" + ".".join(sorted(saved))
     next_id = redact(f"{op}:{remaining}") if remaining else None

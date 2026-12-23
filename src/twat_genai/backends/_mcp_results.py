@@ -20,8 +20,28 @@ REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insuffi
 # Text the caller wrote is not a verdict.
 DESCRIPTIVE = re.compile(r"(?!error)[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
+# Links and media file names inside a sentence say nothing about the outcome.
+NAMES = re.compile(r"https?://\S+|\S{1,200}\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)\b", re.I)
+# The last word of a field that names something. Such a value may contain "error" without reporting one.
+REFERENCE = frozenset(
+    {"id", "ids", "identifier", "uuid", "key", "file", "filename", "path", "url", "uri", "href", "src"}
+)
 COMPLETED = frozenset({"done", "completed", "succeed", "succeeded", "success", "partial_completed"})
+RUNNING = frozenset(
+    {"queued", "in_queue", "pending", "waiting", "submitted", "accepted", "scheduled", "created", "starting", "started"}
+    | {"preparing", "running", "processing", "in_progress", "generating", "rendering", "throttled", "active", "new"}
+)
 BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs", "items", "jobs", "creations")
+OUTPUT_FIELDS = ("url", "output", "output_url", "outputUrl")
+RESULT_FIELDS = (
+    *BATCH_FIELDS,
+    *("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl"),
+)
+# A list of strings under any other field, such as tags, describes the input.
+VERDICT_LIST = re.compile(
+    rf"(?:|{'|'.join(BATCH_FIELDS)}|[\w-]*(?:message|error|reason|code|text|detail|status|state|warning|alert|response)s?)",
+    re.I,
+)
 
 
 def parse(text: str, executable: str) -> Data:
@@ -58,12 +78,18 @@ def selected(row: Data) -> Data:
     return row
 
 
-def _verdict(text: str, find: Callable[[str], object]) -> bool:
-    """A single word is a verdict only on its own: file names, links and IDs may contain "error"."""
-    text = text.strip()
-    if " " not in text:
+def _verdict(text: str, find: Callable[[str], object], *, reference: bool) -> bool:
+    """In a name, link or ID a single word is a verdict only on its own: it may contain "error"."""
+    if reference and len(text.split()) == 1:
         text, find = re.sub(r"^\W+|\W+$", "", text), REFUSAL.fullmatch
+    else:
+        text = re.sub(r"[\s_-]+", " ", NAMES.sub(" ", text)).strip()
     return bool(SIGNED_OUT.search(text) or find(text))
+
+
+def _is_reference(field: str) -> bool:
+    words = [word.lower() for word in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", field)]
+    return bool(words) and words[-1] in REFERENCE and "error" not in words
 
 
 def _check(value: object, key: str = "") -> None:
@@ -85,9 +111,10 @@ def _check(value: object, key: str = "") -> None:
             if not (isinstance(item, str) and DESCRIPTIVE.fullmatch(field)):
                 _check(item, field)
     elif isinstance(value, list):
-        for item in value:
-            _check(item)
-    elif isinstance(value, str) and _verdict(value, REFUSAL.search):
+        if VERDICT_LIST.fullmatch(key) or not all(isinstance(item, str) for item in value):
+            for item in value:
+                _check(item)
+    elif isinstance(value, str) and _verdict(value, REFUSAL.search, reference=_is_reference(key)):
         raise BackendError(value)
 
 
@@ -121,7 +148,7 @@ def _layers(envelope: Data, exe: str) -> Iterator[Data]:
         except ValueError:
             if exe == "mcx-higgsfield" and (ids := re.findall(r"(?m)^- ([0-9a-fA-F-]{36})\b", text)):
                 yield {"job_ids": ids}
-            elif _verdict(text, REFUSAL.match):
+            elif _verdict(text, REFUSAL.match, reference=True):
                 yield {"error": text}
             else:
                 yield {"content": [text]}
@@ -179,36 +206,58 @@ def _merge_results(data: Data, layers: list[Data], exe: str) -> None:
 
 
 JOB_FIELDS = ("job_ids", "jobIds", "task_ids", "taskIds", "job_id", "jobId", "task_id", "taskId")
+HANDLES = (*JOB_FIELDS, "generationId", "generation_id", "video_id", "identifier")
+GENERIC = ("image_id", "id")
 JOB_GROUPS = ("job", "task", "generation", "creation", "jobs", "tasks", "creations", "results", "generations", "data")
+
+
+def field_ids(data: Data, fields: tuple[str, ...]) -> list[str]:
+    """The usable IDs in the row's own fields, without looking at nested rows."""
+    values = [v for key in fields for v in (data[key] if isinstance(data.get(key), list) else [data.get(key)])]
+    return [str(v) for v in values if type(v) in (str, int) and str(v).strip()]
+
+
+def _is_input(row: Data) -> bool:
+    return str(row.get("type", "")).lower() == "input" or str(row.get("status", "")).lower() == "uploaded"
 
 
 def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
     """Prefer explicit job handles over the generic id of an input or preview."""
-    for key in (*JOB_FIELDS, "generationId", "generation_id", "video_id", "identifier"):
-        value = data.get(key)
-        values = value if isinstance(value, list) else [value]
-        ids = [str(v) for v in values if type(v) in (str, int) and str(v).strip()]
-        if ids:
+    for key in HANDLES:
+        if ids := field_ids(data, (key,)):
             return ids
     for key in (*JOB_GROUPS, "items"):
         value = data.get(key)
-        children = [row for row in (value if isinstance(value, list) else [value]) if isinstance(row, dict)]
+        children = [
+            row
+            for row in (value if isinstance(value, list) else [value])
+            if isinstance(row, dict) and not _is_input(row)
+        ]
         if any(job_ids(row, fallback=fallback) for row in children):
             # One explicit handle must not hide a sibling job that only has a generic id.
-            named = key in ("jobs", "tasks", "generations", "creations")
-            return [job for row in children for job in job_ids(row, fallback=fallback or (named and "status" in row))]
-    if fallback:
-        for key in ("image_id", "id"):
-            value = data.get(key)
-            if type(value) in (str, int) and str(value).strip():
-                return [str(value)]
-    return []
+            return [
+                job
+                for row in children
+                for job in job_ids(row, fallback=fallback or bool(row.keys() & {"status", "state"}))
+            ]
+    return field_ids(data, GENERIC)[:1] if fallback else []
+
+
+def _failed(value: object) -> bool:
+    if isinstance(value, list):
+        return bool(value) and all(_failed(item) for item in value)
+    return isinstance(value, dict) and (refused(value) or result_failed(value))
+
+
+def result_failed(data: Data) -> bool:
+    """Whether a result container reports a failure and nothing else was delivered."""
+    return any(_failed(data.get(key)) for key in RESULT_FIELDS) and not media(data)
 
 
 def _without_failed(value: object) -> object:
     if isinstance(value, list):
-        return [item for item in value if not (isinstance(item, dict) and refused(item))]
-    return None if isinstance(value, dict) and refused(value) else value
+        return [item for item in value if not _failed(item)]
+    return None if _failed(value) else value
 
 
 def media(data: Data) -> list[str]:
@@ -216,22 +265,18 @@ def media(data: Data) -> list[str]:
     if isinstance(data.get("rawUrl"), str) and _io.is_url(data["rawUrl"]):
         return [data["rawUrl"]]
     result = []
-    data = {key: _without_failed(value) for key, value in data.items()}
-    fields = ("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl")
-    for key in (*BATCH_FIELDS, *fields):
-        value = data.get(key)
+    good = {key: _without_failed(value) for key, value in data.items()}
+    if any(data.get(key) and not good[key] for key in RESULT_FIELDS):
+        # When the result itself failed, an image field shows the input.
+        good = {key: good[key] for key in OUTPUT_FIELDS if key in good}
+    for key in RESULT_FIELDS:
+        value = good.get(key)
         for item in value if isinstance(value, list) else [value]:
             if isinstance(item, dict):
                 result.extend(media(item))
             elif isinstance(item, str) and _io.is_url(item):
                 result.append(item)
-    return list(dict.fromkeys(result or _io.media_items(data)))
-
-
-def unfinished(data: Data) -> bool:
-    """Find a listed job that still runs, even beside finished output."""
-    rows = [row for key in JOB_GROUPS for row in (data[key] if isinstance(data.get(key), list) else [data.get(key)])]
-    return any(isinstance(row, dict) and status(row, COMPLETED).outcome == "running" for row in rows)
+    return list(dict.fromkeys(result or _io.media_items(good)))
 
 
 class Status(NamedTuple):
@@ -239,6 +284,7 @@ class Status(NamedTuple):
     word: str
     body: Data
     position: int | None = None
+    label: str = ""
 
 
 def status(reply: Data, completed: frozenset[str]) -> Status:
@@ -260,8 +306,19 @@ def status(reply: Data, completed: frozenset[str]) -> Status:
     return Status("unreadable", "unreadable", reply)
 
 
+def running_rows(data: Data) -> list[Status]:
+    """Find listed jobs that still run beside finished output. An unknown word there may mean anything."""
+    rows = [row for key in JOB_GROUPS for row in (data[key] if isinstance(data.get(key), list) else [data.get(key)])]
+    states = [status(row, COMPLETED) for row in rows if isinstance(row, dict)]
+    return [
+        s._replace(position=0)
+        for s in states
+        if s.outcome == "running" and re.sub(r"[\s-]+", "_", s.word.lower()) in RUNNING
+    ]
+
+
 def batch_rows(data: Data, field: str = "") -> list[Data]:
-    rows = []
+    rows: list[Data] = []
     for key in BATCH_FIELDS:
         values = data.get(key)
         if isinstance(values, list) and (

@@ -30,7 +30,7 @@ from twat_genai.backends._output import (
     sniff_mime,
     validate_output,
 )
-from twat_genai.backends._secrets import SECRETS, compact, is_url, redact
+from twat_genai.backends._secrets import SECRETS, compact, is_url, redact_reply
 from twat_genai.backends.base import BackendError, MediaRequest
 
 __all__ = [
@@ -255,6 +255,6 @@ def read_answer(response: httpx.Response) -> tuple[dict[str, Any], list[str] | l
         return raw, media_items(raw)
     data = response.content
     if not data or not (sniff_mime(data) or mime.startswith(("image/", "video/", "audio/"))):
-        msg = f"Expected media, received {mime or 'unknown data'}: {redact(response.text)[: _http.ERROR_CHARS]!r}"
+        msg = f"Expected media, received {mime or 'unknown data'}: {redact_reply(response.text)[: _http.ERROR_CHARS]!r}"
         raise BackendError(msg)
     return {}, [data]

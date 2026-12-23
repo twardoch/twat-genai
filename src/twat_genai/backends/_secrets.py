@@ -15,7 +15,11 @@ PRIVATE = (
     r"|[\w-]*(?:secret|password|api[_-]?key|authorization|cookie|email))"
 )
 PRIVATE_KEY = re.compile(PRIVATE, re.I)
-PRIVATE_JSON = re.compile(rf'("{PRIVATE}"\s*:\s*)"(?:[^"\\]|\\.)*"', re.I)
+# Error text may hold JSON inside JSON (escaped quotes), a Python repr or a value cut off before its closing quote.
+PRIVATE_JSON = re.compile(
+    rf"""((?P<quote>\\*["']){PRIVATE}(?P=quote)\s*:\s*(?P<open>\\*["']))(?:(?!(?P=open))(?:\\.|.))*((?P=open)|\Z)""",
+    re.I | re.S,
+)
 
 
 def is_url(source: str) -> bool:
@@ -24,15 +28,15 @@ def is_url(source: str) -> bool:
 
 
 def redact(text: str) -> str:
-    """Replace longer keys first in case one is a prefix of another."""
+    """Hide known keys only, so job IDs stay usable. Longer keys go first in case one is a prefix of another."""
     for secret in sorted(SECRETS, key=len, reverse=True):
         text = text.replace(secret, "***")
     return text
 
 
 def redact_reply(text: str) -> str:
-    """Hide credentials in a whole provider reply before it becomes an error message."""
-    return PRIVATE_JSON.sub(r'\1"***"', redact(text))
+    """Hide credentials and account data in provider text before anyone sees it."""
+    return PRIVATE_JSON.sub(r"\1***\4", redact(text))
 
 
 def compact(value: Any, *, shorten: bool = True) -> Any:
@@ -47,7 +51,7 @@ def compact(value: Any, *, shorten: bool = True) -> Any:
     if isinstance(value, list | tuple):
         return [compact(item, shorten=shorten) for item in value]
     if isinstance(value, str):
-        value = redact(value)
+        value = redact_reply(value)
         if shorten and len(value) > RAW_STRING_CHARS and not is_url(value):
             return f"{value[:40]}… ({len(value)} characters)"
     return value

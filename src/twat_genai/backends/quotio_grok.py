@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from twat_genai.backends import _http, _io
 from twat_genai.backends._quotio import TIMEOUT, QuotioImagesBackend, base_url
+from twat_genai.backends._secrets import redact
 from twat_genai.backends.base import FAILED_STATES, BackendError, MediaRequest, MediaResult, Operation
 
 POLL_TIMEOUT = 1200.0
@@ -125,9 +126,7 @@ class QuotioGrokBackend(QuotioImagesBackend):
             elif not (url := self._video_status(job_id, latest)):
                 url = _http.poll(check, timeout=timeout, interval=POLL_INTERVAL, initial_delay=POLL_INTERVAL)
         if url is None:
-            return MediaResult(
-                self.name, request.operation, job_id=_io.compact(job_id, shorten=False), raw=_io.compact(latest)
-            )
+            return MediaResult(self.name, request.operation, job_id=redact(job_id), raw=_io.compact(latest))
         files, urls = _io.save_media([url], request, job_id=job_id, raw=latest)
         return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(latest))
 

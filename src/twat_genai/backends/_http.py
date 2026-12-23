@@ -17,7 +17,7 @@ from typing import Any, Literal
 import httpx
 from loguru import logger
 
-from twat_genai.backends._secrets import SECRETS, is_url, redact
+from twat_genai.backends._secrets import SECRETS, is_url, redact, redact_reply
 from twat_genai.backends.base import BackendError
 
 READ_ATTEMPTS = 3
@@ -110,7 +110,7 @@ def _error_detail(response: httpx.Response, end: float) -> str:
         body.extend(chunk[: ERROR_BYTES - len(body)])
         if len(body) == ERROR_BYTES or time.monotonic() >= end:
             break
-    return redact(body.decode(errors="replace"))[:ERROR_CHARS].strip()
+    return redact_reply(body.decode(errors="replace"))[:ERROR_CHARS].strip()
 
 
 def _check(
@@ -183,7 +183,7 @@ def submit(
 
 def submission_error(response: httpx.Response, error: BackendError) -> BackendError:
     """Keep evidence when a successful submission returned an unreadable answer."""
-    detail = redact(response.text)
+    detail = redact_reply(response.text)
     if not is_url(detail.strip()):
         detail = detail[:ERROR_CHARS]
     evidence = "" if not detail or repr(detail) in str(error) else f": {detail}"

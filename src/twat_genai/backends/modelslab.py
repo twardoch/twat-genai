@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Never, cast
 
 from twat_genai.backends import _http, _io
+from twat_genai.backends._secrets import redact
 from twat_genai.backends.base import FAILED_STATES, Backend, BackendError, MediaRequest, MediaResult, Operation
 
 BASE_URL = "https://modelslab.com/api/v6"
@@ -167,7 +168,7 @@ class ModelsLabBackend(Backend):
             message = f"{err}\nJob: {job_id} — {_io.compact(raw)}"
             raise BackendError(message) from err
         if completed is None:
-            safe_job_id = str(_io.compact(job_id, shorten=False))
+            safe_job_id = redact(job_id)
             return MediaResult(self.name, request.operation, job_id=safe_job_id, raw=_io.compact(raw))
         return self._finish(request, completed, job_id=job_id)
 
@@ -175,14 +176,14 @@ class ModelsLabBackend(Backend):
         """Check one queued request once without resubmitting it."""
         operation, request_id = _split_job_id(job_id)
         key = _io.api_key("MODELSLAB_API_KEY")
-        safe_request_id = str(_io.compact(request_id, shorten=False))
+        safe_request_id = redact(request_id)
         request = MediaRequest(operation, f"modelslab-{safe_request_id}", output=output, overwrite=overwrite)
         _io.prepare_output(request)
         with _io.recover(job_id):
             latest: dict[str, Any] = {}
             raw = self._fetch(job_id, key, latest)
         if raw is None:
-            safe_job_id = str(_io.compact(job_id, shorten=False))
+            safe_job_id = redact(job_id)
             return MediaResult(self.name, operation, job_id=safe_job_id, raw=_io.compact(latest))
         return self._finish(request, raw, job_id=job_id)
 

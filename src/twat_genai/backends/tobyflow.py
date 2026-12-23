@@ -248,10 +248,13 @@ class TobyFlowBackend(CLIBackend):
         )
         return [f"{quote(job, safe='')}?{metadata}" for job in ids]
 
+    def plain_id(self, job: str) -> str:
+        return unquote(job.partition("?")[0].removeprefix("oc:"))
+
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         if job.startswith("oc:"):
             return {"status": "completed"}
-        data = _call("get-job", job_id=unquote(job.partition("?")[0]), kind="result")
+        data = _call("get-job", job_id=self.plain_id(job), kind="result")
         # A browser delivery failure can leave completed tiles in saved results.
         if (
             "?" in job

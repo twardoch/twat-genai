@@ -22,7 +22,7 @@ from twat_genai.backends._mcp_jobs import collect
 from twat_genai.backends._mcp_process import execute as _execute
 from twat_genai.backends._mcp_results import SIGNED_OUT, Kind, decode, job_ids, media, refused, selected
 from twat_genai.backends._mcp_results import Data as Data  # noqa: PLC0414 - exported for adapters
-from twat_genai.backends._secrets import compact, redact, redact_reply
+from twat_genai.backends._secrets import compact, redact_reply
 from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation, Route
 
 
@@ -82,7 +82,7 @@ def run(args: list[str], *, kind: Kind, timeout: float = 120, paid: bool = False
         if not problem or (problem == "timed out" and data):
             return data
         if kind == "result" and data:
-            return {**data, "command_error": redact(err or problem)}
+            return {**data, "command_error": redact_reply(err or problem)}
     except BackendError:
         problem = problem or "reported an error"
         error_type = BackendError
@@ -202,6 +202,10 @@ class CLIBackend(Backend):
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         return run(command(self.exe, self.status_tool, {self.status_field: job}), kind="result")
+
+    def plain_id(self, job: str) -> str:
+        """Return the ID as the provider writes it in replies, without local markers."""
+        return job
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:  # noqa: ARG002
         return job_ids(data)

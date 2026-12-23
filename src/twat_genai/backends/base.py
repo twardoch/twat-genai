@@ -72,9 +72,9 @@ class BackendError(RuntimeError):
     """A backend failure the user can act on."""
 
     def __init__(self, message: str) -> None:
-        from twat_genai.backends._secrets import redact
+        from twat_genai.backends._secrets import redact_reply
 
-        super().__init__(redact(message))
+        super().__init__(redact_reply(message))
 
 
 class RunnerError(BackendError):

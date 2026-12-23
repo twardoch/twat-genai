@@ -107,8 +107,11 @@ class KlingBackend(CLIBackend):
         prefix = "clean:" if request.params.get("no_watermark") else ""
         return [prefix + job for job in super().ids(data, request)]
 
+    def plain_id(self, job: str) -> str:
+        return job.removeprefix("clean:")
+
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        value = job.removeprefix("clean:")
+        value = self.plain_id(job)
         if not value or value.startswith("-"):
             msg = "Invalid Kling generation ID"
             raise BackendError(msg)

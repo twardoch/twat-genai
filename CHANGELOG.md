@@ -9,6 +9,19 @@ All notable changes to the twat-genai project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Every job in an account batch now ends as exactly one of saved, failed or pending. One matching step compares provider IDs without local markers such as Kling's `clean:` or TobyFlow's `?runner_id=`, so a finished job is no longer reported as pending too.
+- A submission reply that names its jobs in different ID fields keeps all of them. The reply stays in `raw["submission"]` after waiting.
+- `generate` keeps waiting until the time limit for a job that a status reply leaves out. A finished job that comes back with a newly signed link no longer hides an unfinished one.
+- Output that names a job nobody asked for is reported and never saved. The requested job stays pending.
+- TobyFlow with `engine="oc"` saves the finished images when another image in the batch failed.
+- When the result itself failed, the input image is no longer saved in its place.
+- A refused upload, confirmation or quote stops a paid command even if the refusal is one word such as `upload-failed`, or spans several lines. Lists of tags or captions that contain words like "failed" no longer block a valid upload.
+- Access tokens and email addresses in JSON error text are hidden in errors, `raw` and command output, including nested or cut-off JSON. Paging tokens and job IDs stay visible.
+
 ## [3.0.0]
 
 One interface now covers every backend. The Python API, the CLI verbs and the package layout are new, and nothing from 2.x is kept for compatibility.
