@@ -145,12 +145,12 @@ def test_pollo_checks_credit_and_exact_inputs(child, op, mode):
     assert result.urls == (URL,) and result.files[0].read_bytes() == PNG
 
 
-@pytest.mark.parametrize("cost", ["nan", 3, -1])
-def test_pollo_expensive_or_invalid_quote_never_submits(child, cost):
+@pytest.mark.parametrize(("cost", "available"), [("nan", 2), (3, 2), (-1, 2), (False, 2), (1, True)])
+def test_pollo_expensive_or_invalid_quote_never_submits(child, cost, available):
     child.side_effect = [
         response({"capabilities": [{"type": "text2image", "fields": [{"name": "prompt"}]}]}),
         response({"discountCost": cost}),
-        response({"credit": {"availableCredits": 2}}),
+        response({"credit": {"availableCredits": available}}),
     ]
     with pytest.raises(BackendError, match="credit"):
         PolloCLIBackend().generate(MediaRequest("t2i", "a"))
@@ -277,6 +277,7 @@ def test_pixverse_running_task_does_not_download_an_asset(child):
 
 def test_pollo_partial_results_do_not_hide_failed_generation(child):
     child.return_value = response({"generations": [{"status": "succeed", "url": URL}, {"status": "failed"}]})
-    with pytest.raises(BackendError, match="t2i:existing"):
-        PolloCLIBackend().query("t2i:existing")
+    result = PolloCLIBackend().query("t2i:existing")
+    assert "t2i:existing" in result.raw["failures"][0] and result.urls == (URL,)
+    assert result.files[0].read_bytes() == PNG
     child.assert_called_once()

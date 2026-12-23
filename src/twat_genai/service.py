@@ -56,10 +56,7 @@ def service(
             result = _mcp.command(exe, tool, values)
         else:
             args = _mcp.checked(exe, _mcp.schema(exe, tool, exact=True), values)
-            answer = _mcp.run(args, timeout=timeout, paid=True)
-            if answer.get("error"):
-                raise BackendError(str(compact(answer)))
-            result = answer
+            result = _mcp.run(args, kind="result", timeout=timeout, paid=True)
     else:
         msg = "Use tools, schema TOOL or run TOOL"
         raise BackendError(msg)

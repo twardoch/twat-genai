@@ -20,20 +20,21 @@ from loguru import logger
 from twat_genai.backends import _http, _io
 from twat_genai.backends._mcp_jobs import collect
 from twat_genai.backends._mcp_process import execute as _execute
-from twat_genai.backends._mcp_results import SIGNED_OUT, TOBY_TERMINAL, batch_field, decode, job_ids, media, status
+from twat_genai.backends._mcp_results import SIGNED_OUT, Kind, decode, job_ids, media, refused, selected
 from twat_genai.backends._mcp_results import Data as Data  # noqa: PLC0414 - exported for adapters
 from twat_genai.backends._secrets import compact, redact
-from twat_genai.backends.base import FAILED_STATES, Backend, BackendError, MediaRequest, MediaResult, Operation, Route
+from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation, Route
 
 
 def _text(value: bytes | str | None) -> str:
     return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
 
 
-def run(
-    args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Data | None = None, allow_partial: bool = False
-) -> Data:
+def run(args: list[str], *, kind: Kind, timeout: float = 120, paid: bool = False, stdin: Data | None = None) -> Data:
     """Never replay a command, even when shutdown hangs after a complete answer."""
+    if kind not in ("listing", "preparation", "result"):
+        msg = f"Unknown account reply kind: {kind}"
+        raise ValueError(msg)
     exe = args[0]
     hint = {
         "opencli": "sign in to Flow with the vexy-flow commands available",
@@ -75,17 +76,15 @@ def run(
         return {}
     error_type: type[BackendError] = _http.ReadError
     try:
-        data = decode(out, exe, allow_partial=allow_partial)
+        data = decode(out, exe, kind=kind)
+        if kind == "preparation" and (problem or SIGNED_OUT.search(err)):
+            raise BackendError(err or problem)
         if not problem or (problem == "timed out" and data):
             return data
-        if allow_partial and exe == "mcx-tobyflow" and data.get("status") in TOBY_TERMINAL:
-            return data
-        if allow_partial and batch_field(data):
-            return {**data, "error": data.get("error") or err or problem}
-        if status(data, frozenset(), FAILED_STATES | {"fail"}).outcome == "failed":
-            error_type = BackendError
+        if kind == "result" and data:
+            return {**data, "command_error": redact(err or problem)}
     except BackendError:
-        problem = "reported an error"
+        problem = problem or "reported an error"
         error_type = BackendError
     except (ValueError, TypeError, KeyError, AttributeError):
         problem = problem or "returned an error or invalid JSON"
@@ -133,7 +132,7 @@ def command(exe: str, tool: str, params: Data) -> list[str]:
 
 
 def tools(exe: str) -> list[Data]:
-    rows = run([exe, "--list", "--json"]).get("items")
+    rows = run([exe, "--list", "--json"], kind="listing").get("items")
     if (
         not isinstance(rows, list)
         or not rows
@@ -149,7 +148,7 @@ def schema(exe: str, name: str, *, exact: bool = False) -> Data:
     if len(matches) != 1 or not name or name.startswith("-"):
         msg = f"Unknown or ambiguous tool {name!r}. Run tools first"
         raise BackendError(msg)
-    return matches[0]
+    return selected(matches[0])
 
 
 def checked(exe: str, declaration: Data, params: Data) -> list[str]:
@@ -168,6 +167,8 @@ def checked(exe: str, declaration: Data, params: Data) -> list[str]:
         msg = f"Unknown parameters: {sorted(unknown)}"
         raise BackendError(msg)
     for key, field in fields.items():
+        if key in values:
+            selected(field)
         if field.get("required") and key not in values:
             msg = f"Missing required parameter: {key}"
             raise BackendError(msg)
@@ -188,7 +189,6 @@ class CLIBackend(Backend):
     batch_status: ClassVar[bool] = False
     status_rows: ClassVar[str] = ""
     completed_states: ClassVar[frozenset[str]]
-    failed_states: ClassVar[frozenset[str]]
     submit_timeout: ClassVar[float] = 120
     _downloads: ExitStack
     _failures: list[str]
@@ -198,10 +198,10 @@ class CLIBackend(Backend):
         """Do any free preparation, returning the sole generation command."""
 
     def submit(self, args: list[str], timeout: float = 120) -> Data:
-        return run(args, paid=True, timeout=timeout, allow_partial=True)
+        return run(args, paid=True, timeout=timeout, kind="result")
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run(command(self.exe, self.status_tool, {self.status_field: job}), allow_partial=True)
+        return run(command(self.exe, self.status_tool, {self.status_field: job}), kind="result")
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:  # noqa: ARG002
         return job_ids(data)
@@ -230,7 +230,7 @@ class CLIBackend(Backend):
             params["ratio"] = f"{width // divisor}:{height // divisor}"
         try:
             args = self.build(request, params)
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OSError) as exc:
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, OSError) as exc:
             msg = f"{self.name}: {exc}"
             raise BackendError(msg) from None
         if request.dry_run:
@@ -238,22 +238,19 @@ class CLIBackend(Backend):
         data = self.submit(args, max(limit, self.submit_timeout))
         try:
             ids = self.ids(data, request)
-            if (
-                not ids
-                and self.name == "pika"
-                and ("quote" in data or "request_id" in data)
-                and status(data, self.completed_states, self.failed_states).outcome != "failed"
-            ):
+            if not ids and self.name == "pika" and ("quote" in data or "request_id" in data) and not refused(data):
                 return MediaResult(self.name, request.operation, raw=compact(data))
             return self._collect(request, ids, timeout if wait else None, data)
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OSError) as exc:
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, OSError) as exc:
             msg = f"{self.name}: {exc}. Answer: {compact(data)}. {_http.MAYBE_ACCEPTED}"
             raise BackendError(msg) from None
 
     def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:
         op, _, value = job_id.partition(":")
         ids = value.split(",")
-        if op not in self.operations or any(not item.strip() or item.startswith("-") for item in ids):
+        if op not in self.operations or any(
+            not item.partition("#saved=")[0].strip() or item.startswith("-") for item in ids
+        ):
             msg = f"Invalid {self.name} job_id: {job_id}"
             raise BackendError(msg)
         request = MediaRequest(op, self.name, output=output, overwrite=overwrite)

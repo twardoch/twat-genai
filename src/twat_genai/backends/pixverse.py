@@ -11,6 +11,7 @@ from loguru import logger
 from twat_genai.backends import _http
 from twat_genai.backends._io import check_image_count, is_local_media
 from twat_genai.backends._mcp import CLIBackend, Data, run
+from twat_genai.backends._mcp_results import selected
 from twat_genai.backends._secrets import compact, is_url, redact
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
@@ -33,10 +34,9 @@ def _find(data: Any, keys: set[str]) -> list[str]:
 class PixverseBackend(CLIBackend):
     name = exe = "pixverse"
     completed_states = frozenset({"completed", "success", "succeeded"})
-    failed_states = frozenset({"cancelled", "rejected", "failed", "error", "canceled"})
 
     def models(self) -> list[Data]:
-        data = run([self.exe, "--json", "capabilities", "create"])
+        data = run([self.exe, "--json", "capabilities", "create"], kind="listing")
         ids = _find(data, {"models", "model", "model_id", "id", "default_model"})
         return [{"id": model} for model in compact(ids)]
 
@@ -83,15 +83,16 @@ class PixverseBackend(CLIBackend):
         model = request.model
         fields: Data = {}
         if not request.dry_run:
-            capability = run([self.exe, "--json", "capabilities", "create", mode, *(["-m", model] if model else [])])[
-                "capability"
-            ]
+            args = [self.exe, "--json", "capabilities", "create", mode, *(["-m", model] if model else [])]
+            capability = selected(run(args, kind="listing")["capability"])
             model = model or capability.get("default_model")
-            fields = capability["parameters"]
+            fields = selected(capability["parameters"])
             if unknown := inputs.keys() - fields.keys():
                 msg = f"Unknown PixVerse options: {sorted(unknown)}"
                 raise BackendError(msg)
             for key, spec in fields.items():
+                if key in inputs:
+                    selected(spec)
                 if spec.get("required") and key not in inputs:
                     msg = f"Missing required option: {key}"
                     raise BackendError(msg)
@@ -111,8 +112,8 @@ class PixverseBackend(CLIBackend):
             else:
                 args.extend([flag, *(map(str, value) if isinstance(value, list) else [str(value)])])
         if not request.dry_run:
-            balance = run([self.exe, "--json", "account", "info"]).get("credits", {}).get("total")
-            if balance is not None and not 0 < float(balance) < math.inf:
+            balance = run([self.exe, "--json", "account", "info"], kind="preparation").get("credits", {}).get("total")
+            if balance is None or isinstance(balance, bool) or not 0 < float(balance) < math.inf:
                 msg = "No PixVerse credits available"
                 raise BackendError(msg)
         # Poll separately so an interrupted wait always has a task ID.
@@ -147,7 +148,7 @@ class PixverseBackend(CLIBackend):
 
     def lookup(self, job: str, operation: Operation) -> Data:
         kind = "image" if operation.endswith("i") else "video"
-        return run([self.exe, "--json", "task", "status", job, "--type", kind], allow_partial=True)
+        return run([self.exe, "--json", "task", "status", job, "--type", kind], kind="result")
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:
         kind = "image" if operation.endswith("i") else "video"
@@ -161,7 +162,9 @@ class PixverseBackend(CLIBackend):
         def download() -> Path:
             folder = self._staging_folder()
             run(
-                [self.exe, "--json", "asset", "download", assets[0], "--type", kind, "--dest", str(folder)], timeout=600
+                [self.exe, "--json", "asset", "download", assets[0], "--type", kind, "--dest", str(folder)],
+                kind="result",
+                timeout=600,
             )
             return folder
 

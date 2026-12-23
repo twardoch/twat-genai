@@ -74,8 +74,7 @@ def tiles(data: Data, size: str, profile: str | None) -> list[str]:
     result = []
     for row in data.get("items", []):
         if not isinstance(row, dict) or not row.get("id") or not row.get("project"):
-            msg = f"Invalid Flow response. Check existing tiles before submitting again: {_io.compact(data)}"
-            raise BackendError(msg)
+            continue
         meta = urlencode({"project": row["project"], "size": size, **({"profile": profile} if profile else {})})
         result.append(f"oc:{quote(str(row['id']), safe='')}?{meta}")
     return result
@@ -88,7 +87,7 @@ def download(tile: str, size: str, project: str | None, folder: Path, profile: s
     args = ["opencli", *profile_args(profile), "vexy-flow", "download", "-f", "json", tile, "--size", size]
     if project:
         args.extend(["--project", project])
-    rows = _http.retry_read(lambda: run([*args, "--out", str(folder)], timeout=1800))["items"]
+    rows = _http.retry_read(lambda: run([*args, "--out", str(folder)], kind="result", timeout=1800))["items"]
     path = (folder / Path(rows[0]["path"])).resolve()
     if not path.is_relative_to(folder.resolve()) or not path.is_file():
         msg = "OpenCLI did not save the requested tile in its output folder"

@@ -19,7 +19,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - Local generation uses offline runtimes, reports the exact download command for missing weights and stages images before publication. Offline tests cover argument forwarding, output protection, script metadata and wheel contents.
 - Account backends for Higgsfield, Kling, Magnific, HeyGen, Pika, Pollo, PixVerse, Runway and TobyFlow. Pika API has separate billing. Pollo also supports its native CLI.
 - `service SERVICE tools|schema|run` and `twat-genai-service` expose specialist MCP tools. A real run checks the schema and invokes the exact named tool once. Dry runs skip discovery and uploads.
-- Resumable account jobs retain their operation and retrieval settings. Polling timeouts return an ID without files. Download errors report the ID for recovery with `query`.
+- Resumable account jobs retain their operation and retrieval settings. Polling timeouts return an ID for unfinished work. Download errors report the ID for recovery with `query`.
 - `generate()`, `list_models()`, `query()`, `list_backends()` and `get_backend()`, with `MediaRequest`, `MediaResult` and `BackendError`. Importing the package loads no backend and no provider SDK.
 - CLI verbs `generate OPERATION`, `backends`, `models BACKEND`, `query BACKEND JOB_ID` and `version`, each also a `twat-genai-VERB` script. Results are printed as JSON.
 - `dry_run` for every backend: validates and shows the payload without a key, an upload or a submission.
@@ -49,34 +49,31 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 ### Fixed
 
 - Account commands read their stdin payload from a temporary file. On Python 3.12, a slow-starting client now receives the full image request even after a two-second shutdown check.
-- Failed uploads, reference imports, schema lookups and quotes stop account generation before it can spend credits.
-- Account backends report refusals immediately even when `content` is missing or malformed. Generation and query save completed items before reporting a partial failure, including when a separate message accompanies the results.
+- Failed uploads, confirmations, imports, quotes and account checks stop generation before it can spend credits. A failed tool, model, capability or runner blocks only requests that use it. PixVerse lists the other models even when a catalogue entry has failed.
+- Account commands and `service run` retain accepted job IDs and completed results when another part of the reply is malformed or reports a failure. A refusal with neither raises immediately with the provider's reason.
+- Account generation and `query` save finished items while others are running. Resume with the latest returned ID to avoid saving them again. Python reports partial failures in `raw["failures"]`. The CLI prints the result before exiting with status 1.
 - Bonsai MLX and Qwen GGUF and MLX protect prompt enhancer weights from overwrites. When run directly, they derive the default filename from the original prompt before enhancement.
-- Local dry runs reject unknown runner options, invalid types and unsupported choices. Both local entry points forward arguments after `--` literally, including `--help`.
+- Local dry runs reject unknown runner options, invalid types and unsupported choices. Lens MLX accepts only 3, 4, 5, 6 or 8 for `quantize`. Both local entry points forward arguments after `--` literally, including `--help`.
 
 - Polling now shares one deadline across waits, retries, connections, response bodies and account commands. A timeout returns the job ID for later collection. Grok's initial wait counts towards the timeout.
 - HTTP retries skip intermediate error bodies. Final diagnostics use at most 4 KiB within the remaining time and omit compressed streams.
 - ModelsLab keeps the last reported message and ETA through successful fetches and save errors. Oversized ETAs use the default polling interval.
-- Offline verification passed 861 tests, including stalled and trickling responses, retry deadlines and ModelsLab recovery. Ruff lint and format checks passed.
 
-- Account backends share four job outcomes. Both Pollo clients check each generation. Only confirmed successes supply media. Unknown words remain visible in `raw.status`, unreadable replies use the bounded read policy, and provider refusals and sign-in errors stop the job.
-- Both generation and query save finished items before reporting partial failures. Kling warns on partial completion. TobyFlow matches saved job and item IDs first, then recent full or provider-shortened prompts. Its `profile` option persists for OpenCLI retrieval.
+- Both Pollo clients check each generation. Only confirmed successes supply media. Unknown states remain visible in `raw.status` and unreadable replies use the bounded read policy.
+- Kling warns on partial completion. TobyFlow matches saved job and item IDs first, then recent full or provider-shortened prompts. Its `profile` option persists for OpenCLI retrieval.
 - Account tools run unbuffered. A complete answer survives a hung shutdown, and an interrupted submission warns about possible acceptance. Restored provider submission limits can be raised with `submit_timeout`. PixVerse recognises `image_id` and reports a reusable `idempotency_key` for uncertain submissions.
 - HeyGen accepts JSON surrounded by client messages and rejects missing media paths. Missing-ID errors retain text evidence. Reference validation precedes uploads. Upload failures and `service` file conflicts give appropriate recovery advice. Credentials with a scheme are redacted in both header and bare-token form.
 - The README lists specialist commands available through `service` and omissions from the standalone scripts, including TobyFlow browser management, automatic profile search, busy retries and Pollo CLI `ref2video`.
-- Offline verification passed 837 tests with mocked provider processes and HTTP, including fake-clock retries, shutdown and CLI exit checks. Direct Ruff lint and format checks passed.
 
 - ModelsLab retains job IDs, status and provider messages, recognises queued and pending submissions, reports catalogue errors and uses a browser user agent for result downloads.
 - Grok waits 2.5 seconds before polling a new video, including the single check with `timeout=0`. It reports terminal failures and preserves unknown states. Query filenames distinguish jobs even when their IDs produce the same slug. Each video needs a separate paid call (`n=1`).
 - ArliAI tries its fallback catalogue after read errors except authentication failures. Poe requires a motion prompt and can use its second enhancer after an empty answer or HTTP 429.
 - Grok and known fal endpoints reject incompatible operations. Quotio Nano rejects unsupported options, Gemini relighting resolves `nano`, and OpenAI omits unset fields.
-- Offline verification passed 718 tests including simulated outages, delayed downloads and single-submission checks.
 
 - Authenticated reads drop caller headers on every redirect. Read-only POST polls can retry but cannot redirect. Keys of at least eight characters are redacted from errors, logs, dry runs and results. Long recovery URLs stay intact apart from the key itself. Downloads and redirects are refused when a credential, path segment or query value in the URL matches a registered key.
 - Pollinations generation uses a single GET, with no redirects or retries. The test suite blocks unmocked child processes, including Python launches, and checks core-only CLI imports in-process.
 - Temporary polling outages return resumable IDs. Ctrl-C reports known job IDs and finished, unsaved URLs, including the original fal outpaint during a seam repaint. Seam warnings preserve uncertain submission outcomes, and unreadable paid answers retain redacted evidence.
 - Explicit outputs that alias images, prompt files or local files in nested options are refused before submission. A finished result gets a free numbered name if it would replace an input or its own local source, even with overwrite enabled.
-- Offline verification passed 442 tests covering output collisions, input aliases, stalled and slow downloads, recovery URLs, interruptions and media types.
 - Results that arrived as base64 (OpenAI), `inlineData` (Gemini) or raw bytes (Chutes) were discarded after being paid for.
 - fal image sizes were sent in fields that the FLUX endpoints do not have, and were ignored.
 - fal submissions no longer go through the SDK, which repeats a failed POST up to ten times.

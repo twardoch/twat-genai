@@ -38,12 +38,12 @@ def test_credentials_when_scheme_then_redact_both_forms(
         _io.api_key(key)
     child.return_value = subprocess.CompletedProcess([], 1, "", f"{credential} and private-key")
     with pytest.raises(BackendError, match=r"\*\*\* and \*\*\*"):
-        _mcp.run(["mcx-tobyflow" if key == "TOBYFLOW_MCP_AUTH" else "mcx-pika"])
+        _mcp.run(["mcx-tobyflow" if key == "TOBYFLOW_MCP_AUTH" else "mcx-pika"], kind="listing")
 
 
 def test_heygen_when_surrounding_text_then_extract_object(child: Mock) -> None:
     child.return_value = subprocess.CompletedProcess([], 0, '[info] ready\n{"job_id":"abc"} done', "")
-    assert _mcp.run(["mcx-heygen"]) == {"job_id": "abc"}
+    assert _mcp.run(["mcx-heygen"], kind="result") == {"job_id": "abc"}
 
 
 def test_submit_when_missing_id_then_keep_text_alongside_structured_data(child: Mock) -> None:
@@ -127,7 +127,7 @@ def test_submit_when_complete_stdout_then_stop_hung_process(
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(time, "monotonic", lambda: now)
     monkeypatch.setattr("shutil.which", lambda exe: exe)
-    result = _mcp.run(["mcx-higgsfield"], paid=True, stdin={"test": True}, timeout=300)
+    result = _mcp.run(["mcx-higgsfield"], kind="result", paid=True, stdin={"test": True}, timeout=300)
     assert result == {"job_id": "accepted"} and 4 <= now < 10
     launch.assert_called_once()
     process.kill.assert_called_once()
@@ -137,7 +137,7 @@ def test_status_when_prompt_mentions_auth_then_use_actual_status(child: Mock) ->
     data = {"status": "completed", "url": "https://example.test/done", "prompt": "portrait of a not signed in user"}
     envelope = {"content": [{"type": "text", "text": json.dumps(data)}]}
     child.return_value = subprocess.CompletedProcess([], 0, json.dumps(envelope), "")
-    assert _mcp.run(["mcx-higgsfield"]) == data
+    assert _mcp.run(["mcx-higgsfield"], kind="result") == data
 
 
 def test_query_when_exit_nonzero_and_failed_then_report_reason(child: Mock) -> None:

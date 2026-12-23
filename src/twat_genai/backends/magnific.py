@@ -9,7 +9,6 @@ from twat_genai.backends.base import BackendError, MediaRequest, Operation
 class MagnificBackend(CLIBackend):
     name = "magnific"
     completed_states = frozenset({"completed"})
-    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     status_rows = "results"
     batch_status = True
     exe = "mcx-magnific"
@@ -17,7 +16,7 @@ class MagnificBackend(CLIBackend):
     def models(self) -> list[Data]:
         result = []
         for kind in ("images", "video"):
-            data = run(command(self.exe, f"magnific--{kind}-models-list", {}))
+            data = run(command(self.exe, f"magnific--{kind}-models-list", {}), kind="listing")
             for row in data.get("models") or data.get("items") or data.get("modes", []):
                 model = (row.get("slug") or row.get("id") or row["mode"]) if isinstance(row, dict) else row
                 result.append({"id": model, "kind": kind})
@@ -27,14 +26,13 @@ class MagnificBackend(CLIBackend):
         if _io.is_url(image):
             if dry:
                 return image
-            result = run(command(self.exe, "magnific--creations-upload-image", {"url": image}))
+            result = run(command(self.exe, "magnific--creations-upload-image", {"url": image}), kind="preparation")
         else:
             name, data, mime = _io.image_file(image)
             if dry:
                 return image
-            info = run(command(self.exe, "magnific--creations-request-upload", {"count": 1, "mime_type": mime}))[
-                "uploads"
-            ][0]
+            args = command(self.exe, "magnific--creations-request-upload", {"count": 1, "mime_type": mime})
+            info = run(args, kind="preparation")["uploads"][0]
             _http.submit(
                 "PUT",
                 info.get("directUploadUrl") or info["proxyUploadUrl"],
@@ -42,7 +40,8 @@ class MagnificBackend(CLIBackend):
                 content=data,
             )
             result = run(
-                command(self.exe, "magnific--creations-finalize-upload", {"path": info["path"], "file_name": name})
+                command(self.exe, "magnific--creations-finalize-upload", {"path": info["path"], "file_name": name}),
+                kind="preparation",
             )
         for item in [
             result,
@@ -80,5 +79,5 @@ class MagnificBackend(CLIBackend):
         ids = job.split(",")
         return run(
             command(self.exe, "magnific--creations-wait", {"identifiers": ids, "timeout_seconds": 1}),
-            allow_partial=True,
+            kind="result",
         )

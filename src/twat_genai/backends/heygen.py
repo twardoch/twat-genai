@@ -12,12 +12,11 @@ from twat_genai.backends.base import BackendError, MediaRequest, Operation
 class HeyGenBackend(CLIBackend):
     name = "heygen"
     completed_states = frozenset({"done", "completed", "success"})
-    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     exe = "mcx-heygen"
     operations: ClassVar[frozenset[Operation]] = frozenset({"t2v", "i2v"})
 
     def models(self) -> list[Data]:
-        data = run([self.exe, "heygen--list-video-agent-styles"])
+        data = run([self.exe, "heygen--list-video-agent-styles"], kind="listing")
         rows = data.get("styles") or data.get("items") or data.get("data", [])
         if isinstance(rows, dict):
             rows = rows.get("styles", [])
@@ -32,7 +31,7 @@ class HeyGenBackend(CLIBackend):
             "size_bytes": len(data),
             "checksum_sha256": hashlib.sha256(data).hexdigest(),
         }
-        info = run([self.exe, *command(self.exe, "heygen--create-asset-upload", args)[2:]])
+        info = run([self.exe, *command(self.exe, "heygen--create-asset-upload", args)[2:]], kind="preparation")
         asset = info.get("asset_id") or info["id"]
         if not isinstance(asset, str) or not asset:
             msg = "HeyGen returned no asset ID"
@@ -43,7 +42,7 @@ class HeyGenBackend(CLIBackend):
             headers=info.get("upload_headers") or {"Content-Type": mime},
             content=data,
         )
-        run([self.exe, "heygen--complete-asset-upload", "--asset-id", asset])
+        run([self.exe, "heygen--complete-asset-upload", "--asset-id", asset], kind="preparation")
         return asset
 
     def build(self, request: MediaRequest, params: Data) -> list[str]:
@@ -67,4 +66,4 @@ class HeyGenBackend(CLIBackend):
         return [self.exe, *command(self.exe, tool, params)[2:]]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run([self.exe, "heygen--get-video", "--video-id", job], allow_partial=True)
+        return run([self.exe, "heygen--get-video", "--video-id", job], kind="result")

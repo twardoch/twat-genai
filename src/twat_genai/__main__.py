@@ -28,6 +28,14 @@ def _print_result(result: MediaResult) -> None:
     from twat_genai.backends._io import compact
 
     _print_json(asdict(result) | {"raw": compact(result.raw)})
+    if failures := result.raw.get("failures"):
+        for failure in failures:
+            print(failure, file=sys.stderr)
+        if result.files:
+            print("Saved:", *result.files, file=sys.stderr)
+        if result.job_id:
+            print("Unfinished:", result.job_id, result.raw.get("status", ""), file=sys.stderr)
+        raise SystemExit(1)
 
 
 def _image_list(images: str | list[str] | None) -> list[str]:

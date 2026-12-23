@@ -3,6 +3,7 @@
 
 from twat_genai.backends import _http, _io
 from twat_genai.backends._mcp import CLIBackend, Data, checked, command, reference, run, schema, tools
+from twat_genai.backends._mcp_results import selected
 from twat_genai.backends.base import BackendError, MediaRequest
 
 _OPERATIONS = {"t2i": "text-to-image", "i2i": "image-to-image", "t2v": "text-to-video", "i2v": "image-to-video"}
@@ -12,7 +13,6 @@ _REFERENCES = ("image-urls", "image-url", "first-frame-image", "first-frame-url"
 class PikaBackend(CLIBackend):
     name = "pika"
     completed_states = frozenset({"completed", "success", "succeeded"})
-    failed_states = frozenset({"cancelled", "expired", "rejected", "failed", "error", "canceled"})
     exe = "mcx-pika2"
     status_tool = "get-job"
     status_field = "job_id"
@@ -32,7 +32,8 @@ class PikaBackend(CLIBackend):
     def _upload(self, source: str) -> str:
         filename, content, mime = _io.image_file(source)
         params = {} if self.upload_tool == "media-upload" else {"filename": filename}
-        info = run(command(self.exe, self.upload_tool, {**params, "content_type": mime, "size_bytes": len(content)}))
+        args = command(self.exe, self.upload_tool, {**params, "content_type": mime, "size_bytes": len(content)})
+        info = run(args, kind="preparation")
         if (
             info.get("method", "PUT" if self.upload_tool == "media-upload" else None) != "PUT"
             or len(content) > info["max_bytes"]
@@ -89,7 +90,7 @@ class PikaAPIBackend(PikaBackend):
         if len(matches) != 1:
             msg = f"Unknown or ambiguous Pika model/operation {path}"
             raise BackendError(msg)
-        declaration = matches[0]
+        declaration = selected(matches[0])
         fields = {p["name"] for p in declaration["parameters"]}
         field = next((key for key in _REFERENCES if key in fields), "")
         if request.images and not field:

@@ -25,7 +25,7 @@ def answer(data):
 
 def test_timeout_with_complete_envelope_retains_submission(child):
     child.side_effect = subprocess.TimeoutExpired([], 2, output=b'{"structuredContent":{"job_id":"abc"}}')
-    assert _mcp.run(["mcx-pika2", "--json", "create-image"], paid=True) == {"job_id": "abc"}
+    assert _mcp.run(["mcx-pika2", "--json", "create-image"], kind="result", paid=True) == {"job_id": "abc"}
     child.assert_called_once()
 
 
@@ -34,7 +34,7 @@ def test_error_redaction(child, data):
     _secrets.SECRETS.add("private-key")
     child.return_value = answer(data)
     with pytest.raises(BackendError, match="accepted") as error:
-        _mcp.run(["tool"], paid=True)
+        _mcp.run(["tool"], kind="result", paid=True)
     assert "private-key" not in str(error.value)
     child.assert_called_once()
 
@@ -145,9 +145,13 @@ def test_failed_submission_is_not_replayed(child, backend, failure):
     args = [backend.exe, "submit"]
     if backend.name == "tobyflow":
         args.append('{"runner_id":"browser"}')
-    with pytest.raises(BackendError, match="accepted") as error:
-        backend.submit(args)
-    assert "abc" in str(error.value) and "test-token" not in str(error.value)
+    if failure == "timeout":
+        with pytest.raises(BackendError, match="accepted") as error:
+            backend.submit(args)
+        assert "abc" in str(error.value) and "test-token" not in str(error.value)
+    else:
+        data = backend.submit(args)
+        assert data["id"] == "abc" and data["command_error"] == "***"
     child.assert_called_once()
 
 
@@ -193,15 +197,15 @@ def test_service_invalid_schema_cannot_run(child):
     child.assert_called_once()
 
 
-def test_service_nonzero_after_submission_shows_id_once(child):
+def test_service_nonzero_after_submission_shows_id_once(child, capsys):
     from twat_genai.service import service
 
     child.side_effect = [
         answer([{"name": "create", "parameters": []}]),
         subprocess.CompletedProcess([], 1, '{"job_id":"abc"}', "failure"),
     ]
-    with pytest.raises(BackendError, match="abc"):
-        service("pika", "run", "create")
+    service("pika", "run", "create")
+    assert json.loads(capsys.readouterr().out) == {"job_id": "abc", "command_error": "failure"}
     assert child.call_count == 2
 
 

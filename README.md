@@ -119,9 +119,9 @@ Set `wait` to `false` in `--params` to return the ID after submission. By defaul
 
 Submission has a separate time limit. Use `"submit_timeout":1200` to raise it in seconds. The defaults are 300 seconds for Higgsfield and Pollo CLI, 1,800 for OpenCLI generation and 120 for other account tools. PixVerse allows its `timeout` plus 120 seconds (720 by default). A smaller `submit_timeout` leaves the provider limit in place.
 
-Only a completed state permits a download. Unfamiliar states keep polling and appear in `raw.status` when the wait ends. A missing or unreadable status gets the same bounded retries as a transport failure, then returns the job ID and `raw.status` set to `unreadable`. Sign-in errors and provider refusals raise `BackendError`.
+Only a completed state permits a download. Unfamiliar states keep polling and appear in `raw.status` when the wait ends. A missing or unreadable status gets the same bounded retries as a transport failure, then returns the job ID and `raw.status` set to `unreadable`. A refusal without a job ID or completed item raises `BackendError` immediately.
 
-For a partly failed batch, both `generate` and `query` save the finished items, then report failures, saved paths and the job ID when available. The CLI exits with status 1. Kling warns when it reports `partial_completed`.
+Both `generate` and `query` save completed items even while others are running. Pass the **latest** returned `job_id` to `query` to avoid saving them again. A shared ID can include a `#saved=` suffix that tracks completed outputs. Python returns partial failures in `raw["failures"]` alongside saved files and any recovery ID. The CLI prints the result before exiting with status 1. Kling warns when it reports `partial_completed`.
 
 - Pika can return a quote and request ID in `raw`. It never approves a quote automatically. For a custom Pollo MCP model, also pass `brand` in `--params`.
 - For PixVerse `extend` or `upscale`, use `t2v` with `mode` and `video` in `--params`. A prompt is still required. If submission times out, the error includes the PixVerse key. To repeat that exact request deliberately, pass the same `"idempotency_key":"…"`.

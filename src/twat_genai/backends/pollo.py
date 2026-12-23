@@ -8,17 +8,24 @@ from twat_genai.backends._mcp import CLIBackend, Data, checked, command, referen
 from twat_genai.backends.base import BackendError, MediaRequest
 
 
+def check_credit(credit: Data, quote: Data) -> None:
+    """Both Pollo clients must have a usable balance and quote before spending."""
+    available, cost = credit["availableCredits"], quote["discountCost"]
+    if isinstance(cost, bool) or isinstance(available, bool) or not 0 <= float(cost) <= float(available) < math.inf:
+        msg = "Insufficient or invalid Pollo credits"
+        raise BackendError(msg)
+
+
 class PolloBackend(CLIBackend):
     name = "pollo"
     completed_states = frozenset({"succeed", "completed", "succeeded"})
-    failed_states = frozenset({"cancelled", "fail", "failed", "error", "canceled"})
     status_rows = "generations"
     exe = "mcx-pollo"
     status_tool = "pollo--get-generation-status"
     status_field = "task_id"
 
     def models(self) -> list[Data]:
-        data = run(command(self.exe, "pollo--list-models", {}))
+        data = run(command(self.exe, "pollo--list-models", {}), kind="listing")
         rows = data.get("models") or data.get("items") or data.get("data") or []
         models = []
         for row in rows:
@@ -30,9 +37,10 @@ class PolloBackend(CLIBackend):
     def _upload(self, source: str) -> str:
         filename, content, mime = _io.image_file(source)
         params = {"browser_upload": True, "filename": filename, "content_type": mime, "type": "image"}
-        signed = run(command(self.exe, "pollo--upload-image", params))
+        signed = run(command(self.exe, "pollo--upload-image", params), kind="preparation")
         _http.submit("PUT", signed["sign"], headers={"Content-Type": mime}, content=content)
-        return str(run(command(self.exe, "pollo--upload-image", {"upload_key": signed["uploadKey"]}))["accessURL"])
+        confirm = command(self.exe, "pollo--upload-image", {"upload_key": signed["uploadKey"]})
+        return str(run(confirm, kind="preparation")["accessURL"])
 
     def build(self, request: MediaRequest, params: Data) -> list[str]:
         image = request.operation.endswith("i")
@@ -60,11 +68,7 @@ class PolloBackend(CLIBackend):
         args = reference(request, self._upload, arguments)
         if request.dry_run:
             return args
-        account = run(command(self.exe, "pollo--account-status", {}))
-        quote = run(command(self.exe, "pollo--estimate-generation-cost", {**values, "type": kind}))
-        available = float(account["credit"]["availableCredits"])
-        cost = float(quote["discountCost"])
-        if not (0 <= cost <= available < math.inf):
-            msg = "Pollo credit check failed. No generation submitted"
-            raise BackendError(msg)
+        account = run(command(self.exe, "pollo--account-status", {}), kind="preparation")
+        quote = run(command(self.exe, "pollo--estimate-generation-cost", {**values, "type": kind}), kind="preparation")
+        check_credit(account["credit"], quote)
         return args

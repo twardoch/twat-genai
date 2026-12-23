@@ -136,10 +136,13 @@ def test_higgsfield_pages_and_text_ids(child):
 def test_multiple_jobs(child):
     proc = child({"jobs": [{"id": "a"}, {"id": "b"}]}, {"status": "completed", "url": URL}, {"status": "pending"})
     pending = generate("t2i", "p", backend="higgsfield", timeout=0)
-    assert pending.job_id == "t2i:a,b" and not pending.files and proc.call_count == 3
-    child({"status": "completed", "url": URL}, {"status": "failed"})
-    with pytest.raises(BackendError, match="t2i:a,b"):
+    assert pending.job_id == "t2i:b" and pending.urls == (URL,) and proc.call_count == 3
+    assert pending.files[0].read_bytes() == PNG
+    resumed = child({"status": "failed"})
+    with pytest.raises(BackendError, match="t2i:b"):
         query("higgsfield", pending.job_id)
+    resumed.assert_called_once()
+    assert resumed.call_args.args[0][-1] == "b"
 
 
 def test_explicit_jobs_win_over_media_ids_and_are_unique(child):

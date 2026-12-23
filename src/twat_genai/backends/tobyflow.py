@@ -16,7 +16,7 @@ from slugify import slugify
 
 from twat_genai.backends import _flow, _http, _io
 from twat_genai.backends._mcp import CLIBackend, Data, run
-from twat_genai.backends._mcp_results import status
+from twat_genai.backends._mcp_results import Kind, job_ids, selected, status
 from twat_genai.backends._secrets import redact
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
@@ -25,13 +25,15 @@ TILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 BANANA = re.compile(r"Nano Banana (\d+(?:\.\d+)?)(?: Pro)?", re.I)
 
 
-def _call(tool: str, *, allow_partial: bool = False, **params: object) -> Data:
+def _call(tool: str, *, kind: Kind, **params: object) -> Data:
     args = [EXE, "--json", tool]
-    return run([*args, "--stdin"], stdin=params, allow_partial=allow_partial) if params else run(args)
+    if params:
+        args.append("--stdin")
+    return run(args, kind=kind, stdin=params or None)
 
 
 def _runner(wanted: str | None) -> str:
-    online = [r for r in _call("list-runners")["items"] if r["online"]]
+    online = [r for r in _call("list-runners", kind="listing")["items"] if r["online"]]
     if wanted:
         online = [r for r in online if wanted in (r["runner_id"], r["label"])] or [
             r for r in online if wanted.lower() in r["label"].lower()
@@ -39,16 +41,19 @@ def _runner(wanted: str | None) -> str:
     if len(online) != 1:
         msg = "Choose one online TobyFlow runner with runner or TOBYFLOW_RUNNER"
         raise BackendError(msg)
-    return str(online[0]["runner_id"])
+    return str(selected(online[0])["runner_id"])
 
 
-def _values(options: list[object]) -> list[object]:
+def _values(options: list[object], wanted: object) -> list[object]:
+    for item in options:
+        if isinstance(item, dict) and item.get("value") == wanted:
+            selected(item)
     return [item["value"] if isinstance(item, dict) else item for item in options]
 
 
 def _pick_model(provider: str, model: str | None, params: Data, refs: int) -> str | None:
-    catalogue = _call("list-capabilities")
-    config = catalogue["api_configs"][provider]["configs"]
+    catalogue = _call("list-capabilities", kind="listing")
+    config = selected(selected(catalogue["api_configs"][provider])["configs"])
     rows = [row for row in catalogue["provider_models"] if row["media_type"] == "image" and row["provider"] == provider]
     chosen: Data
     if model:
@@ -61,33 +66,40 @@ def _pick_model(provider: str, model: str | None, params: Data, refs: int) -> st
         chosen = (
             max(ranked, key=lambda pair: pair[0])[1] if ranked else next((m for m in rows if m.get("is_default")), {})
         )
-    settings = chosen.get("config") or {}
-    sizes = _values(settings.get("generation_resolutions", {}).get("options", []))
-    if provider == "flow" and "2k" not in sizes:
+    settings = selected(selected(chosen).get("config") or {})
+    if provider == "flow" and "2k" not in _values(
+        selected(settings.get("generation_resolutions", {})).get("options", []), "2k"
+    ):
         msg = "Choose a Flow model supporting 2k generation"
         raise BackendError(msg)
-    ratios = settings.get("web_image_ratios") or _values((config.get("ratios") or {}).get("image", []))
-    levels = _values(settings.get("thinking_levels", {}).get("options", []))
-    for key, allowed in (("ratio", ratios), ("thinking", levels)):
-        if key in params and params[key] not in allowed:
-            msg = f"Choose {key} from {allowed}"
+    if "ratio" in params:
+        ratios = settings.get("web_image_ratios") or selected(config.get("ratios") or {}).get("image", [])
+        if params["ratio"] not in _values(ratios, params["ratio"]):
+            msg = f"Choose ratio from {ratios}"
             raise BackendError(msg)
-    limit = (settings.get("max_ref_images") or config.get("max_ref_images") or {}).get("image")
+    if "thinking" in params:
+        levels = selected(settings.get("thinking_levels", {})).get("options", [])
+        if params["thinking"] not in _values(levels, params["thinking"]):
+            msg = f"Choose thinking from {levels}"
+            raise BackendError(msg)
+    limit = selected(settings.get("max_ref_images") or config.get("max_ref_images") or {}).get("image")
     if limit is not None and refs > limit:
         msg = f"This model takes at most {limit} references"
         raise BackendError(msg)
     return str(chosen["value"]) if chosen else None
 
 
-def _browser(tool: str, **params: object) -> Data:
+def _browser(tool: str, failures: list[str], *, kind: Kind, **params: object) -> Data:
     """Delivery commands are themselves async. Never repeat the command."""
-    job_id = _call(tool, **params)["job_id"]
+    job_id = job_ids(_call(tool, kind=kind, **params))[0]
     word = "unreadable"
 
     def check() -> Data | None:
         nonlocal word
-        data = _call("get-job", job_id=job_id, allow_partial=True)  # other saved items may have failed
-        result = status(data, TobyFlowBackend.completed_states, TobyFlowBackend.failed_states)
+        data = _call("get-job", job_id=job_id, kind=kind)
+        layers = data.get("reports", [data]) if kind == "result" else [data]
+        states = [status(layer, TobyFlowBackend.completed_states) for layer in layers]
+        result = next((s for s in states if s.outcome == "completed"), states[0])
         word = result.word
         if result.outcome == "unreadable":
             msg = f"Unreadable TobyFlow {tool} job {job_id}: {_io.compact(data)}"
@@ -95,7 +107,10 @@ def _browser(tool: str, **params: object) -> Data:
         if result.outcome == "failed":
             msg = f"TobyFlow {tool} job {job_id} failed: {_io.compact(data)}"
             raise BackendError(msg)
-        return result.body if result.outcome == "completed" else None
+        if result.outcome != "completed":
+            return None
+        failures.extend(f"{tool} job {job_id}: {_io.compact(s.body)}" for s in states if s.outcome == "failed")
+        return result.body
 
     result = _http.poll(lambda: _http.retry_read(check), timeout=120)
     if result is None:
@@ -125,7 +140,7 @@ class TobyFlowBackend(CLIBackend):
     operations = frozenset({"t2i", "i2i"})
 
     def models(self) -> list[Data]:
-        rows = _call("list-capabilities").get("provider_models")
+        rows = _call("list-capabilities", kind="listing").get("provider_models")
         if not isinstance(rows, list) or not all(
             isinstance(row, dict) and (row.get("media_type") != "image" or (row.get("value") and row.get("provider")))
             for row in rows
@@ -203,7 +218,7 @@ class TobyFlowBackend(CLIBackend):
             return super().submit(args, max(timeout, 1800))
         payload = json.loads(args[-1])
         since = int(time.time() * 1000)
-        data = run(args[:-1], stdin=payload, paid=True, timeout=timeout, allow_partial=True)
+        data = run(args[:-1], stdin=payload, paid=True, timeout=timeout, kind="result")
         return data | {"runner_id": payload["runner_id"], "since": since}
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:
@@ -213,13 +228,11 @@ class TobyFlowBackend(CLIBackend):
             count = request.params.get("count", 1)
             if tiles and len(tiles) != count:
                 tiles[0] += f"&received={len(tiles)}&count={count}"
-                if request.params.get("wait", True):
-                    return tiles
-                token = f"{request.operation}:{','.join(tiles)}"
-                msg = f"Received {len(tiles)} of {count} Flow images. Fetch with query: {token}"
-                raise BackendError(msg)
+                if not request.params.get("wait", True):
+                    data["error"] = f"Received {len(tiles)} of {count} Flow images"
             return tiles
-        if not data.get("job_id"):
+        ids = super().ids(data, request)
+        if not ids:
             return []
         metadata = urlencode(
             {
@@ -233,12 +246,12 @@ class TobyFlowBackend(CLIBackend):
                 **({"profile": profile} if profile else {}),
             }
         )
-        return [f"{quote(str(data['job_id']), safe='')}?{metadata}"]
+        return [f"{quote(job, safe='')}?{metadata}" for job in ids]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         if job.startswith("oc:"):
             return {"status": "completed"}
-        data = _call("get-job", job_id=unquote(job.partition("?")[0]), allow_partial=True)
+        data = _call("get-job", job_id=unquote(job.partition("?")[0]), kind="result")
         # A browser delivery failure can leave completed tiles in saved results.
         if (
             "?" in job
@@ -272,7 +285,7 @@ class TobyFlowBackend(CLIBackend):
                 self._failures.append(f"Only {len(direct)} of {count} images returned")
             return direct
         context = {"provider": meta["provider"], "runner_id": meta["runner_id"]}
-        saved = _browser("list-saved-results", **context, media_type="image", limit=100)
+        saved = _browser("list-saved-results", self._failures, kind="listing", **context, media_type="image", limit=100)
         rows = _flow.saved_rows(saved["results"], key, ids, meta)
         if len(rows) != count:
             msg = f"Found {len(rows)} of {count} images in TobyFlow saved results"
@@ -282,7 +295,7 @@ class TobyFlowBackend(CLIBackend):
         files: list[str | Path] = []
         for row in rows:
             try:
-                files.append(self._deliver(row, saved.get("project_id"), meta, context))
+                files.append(self._deliver(selected(row), saved.get("project_id"), meta, context))
             except (BackendError, OSError, TypeError, KeyError, ValueError, IndexError) as exc:
                 if len(rows) == 1:
                     raise
@@ -294,7 +307,10 @@ class TobyFlowBackend(CLIBackend):
             return _flow.download(row["identity"], meta["size"], project, self._staging_folder(), meta.get("profile"))
         selector = {k: row[k] for k in ("source", "id", "prompt_index", "result_index", "identity") if k in row}
         size = {"download_resolution": meta["size"]} if meta["provider"] == "flow" else {}
-        item = _browser("get-saved-media", **context, **size, results=[selector], delivery="browser")["downloads"][0]
+        delivered = _browser(
+            "get-saved-media", self._failures, kind="result", **context, **size, results=[selector], delivery="browser"
+        )
+        item = delivered["downloads"][0]
         if size and item.get("actual_resolution") != meta["size"]:
             msg = f"TobyFlow did not deliver {meta['size']}"
             raise BackendError(msg)

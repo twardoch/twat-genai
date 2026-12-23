@@ -7,8 +7,7 @@ from contextlib import ExitStack
 from tempfile import TemporaryFile
 from typing import BinaryIO
 
-from twat_genai.backends._mcp_results import decode
-from twat_genai.backends.base import BackendError
+from twat_genai.backends._mcp_results import parse
 
 GRACE_SECONDS = 2.0
 
@@ -43,11 +42,9 @@ def execute(
                     if time.monotonic() >= deadline:
                         raise
                     try:
-                        decode((exc.stdout or b"").decode(), args[0])
-                    except (ValueError, TypeError, KeyError, AttributeError):
+                        parse((exc.stdout or b"").decode(), args[0])
+                    except ValueError:
                         continue
-                    except BackendError:
-                        pass  # An explicit refusal is also a complete response.
                     answer = exc
         except BaseException:
             process.kill()

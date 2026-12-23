@@ -92,6 +92,7 @@ def test_local_when_options_could_override_paths_then_refused(params: dict) -> N
         ("bonsai-mlx", {"max_tokens": 1}),  # enhance only
         ("bonsai-mlx:unknown", {}),
         ("infinity-gguf", {"pn": "bad"}),
+        ("lens-mlx", {"quantize": 7}),
         ("lens-mlx", {"seed": 1.5}),
         ("qwen-funacc", {"device": "bad"}),
         ("qwen-gguf:unknown", {}),

@@ -216,7 +216,7 @@ def test_account_when_launch_takes_time_then_only_wait_for_remainder(
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr("shutil.which", lambda name: name)
-    assert _http.poll(lambda: _mcp.run(["mock"]), timeout=1.5) == {"status": "running"}
+    assert _http.poll(lambda: _mcp.run(["mock"], kind="result"), timeout=1.5) == {"status": "running"}
     assert process.communicate.call_args.kwargs["timeout"] == 0.5
 
 

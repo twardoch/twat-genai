@@ -1,12 +1,12 @@
 # this_file: src/twat_genai/backends/pollo_cli.py
 """Pollo account CLI. Quote the exact generation before spending credits."""
 
-import math
-
 from twat_genai.backends._io import is_local_media
 from twat_genai.backends._mcp import CLIBackend, Data, run
+from twat_genai.backends._mcp_results import selected
 from twat_genai.backends._secrets import compact
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
+from twat_genai.backends.pollo import check_credit
 
 MODES = {"t2i": "text2image", "i2i": "image2image", "t2v": "text2video", "i2v": "image2video"}
 
@@ -14,13 +14,12 @@ MODES = {"t2i": "text2image", "i2i": "image2image", "t2v": "text2video", "i2v": 
 class PolloCLIBackend(CLIBackend):
     name = "pollo-cli"
     completed_states = frozenset({"succeed", "completed", "succeeded"})
-    failed_states = frozenset({"cancelled", "fail", "failed", "error", "canceled"})
     submit_timeout = 300
     status_rows = "generations"
     exe = "pollo"
 
     def models(self) -> list[Data]:
-        result = run([self.exe, "--json", "model", "list"])
+        result = run([self.exe, "--json", "model", "list"], kind="listing")
         rows = compact(result.get("models") or result.get("items") or [])
         models = []
         for row in rows:
@@ -49,10 +48,10 @@ class PolloCLIBackend(CLIBackend):
             is_local_media(str(params["imageTail"]))
         fields: Data = {}
         if not request.dry_run:
-            data = run([self.exe, "--json", "model", "get", model, "--type", mode])
+            data = run([self.exe, "--json", "model", "get", model, "--type", mode], kind="listing")
             for capability in data["capabilities"]:
-                if capability["type"] == mode:
-                    fields = {field["name"]: field for field in capability["fields"]}
+                if capability.get("type") == mode:
+                    fields = {field["name"]: field for field in selected(capability)["fields"]}
                     break
             if not fields:
                 msg = f"{model} has no {mode} capability"
@@ -69,6 +68,8 @@ class PolloCLIBackend(CLIBackend):
             msg = f"Unknown fields: {sorted(unknown)}"
             raise BackendError(msg)
         for key, spec in fields.items():
+            if key in params:
+                selected(spec)
             if spec.get("required") and key not in params:
                 msg = f"Missing required field: {key}"
                 raise BackendError(msg)
@@ -82,13 +83,10 @@ class PolloCLIBackend(CLIBackend):
         if outputs is not None:
             args.extend(["--numOutputs", str(outputs)])
         if not request.dry_run:
-            quote = run([self.exe, "--json", "generate", "cost", *args], timeout=300)
-            credit = run([self.exe, "--json", "account", "status"])["credit"]
-            cost, available = float(quote["discountCost"]), float(credit["availableCredits"])
-            if not 0 <= cost <= available < math.inf:
-                msg = "Insufficient or invalid Pollo credits"
-                raise BackendError(msg)
+            quote = run([self.exe, "--json", "generate", "cost", *args], kind="preparation", timeout=300)
+            credit = run([self.exe, "--json", "account", "status"], kind="preparation")["credit"]
+            check_credit(credit, quote)
         return [self.exe, "--json", "generate", "create", *args]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run([self.exe, "--json", "generate", "get", job], allow_partial=True)
+        return run([self.exe, "--json", "generate", "get", job], kind="result")

@@ -169,7 +169,8 @@ def test_models_skips_other_media_and_rejects_malformed_image(child):
         TobyFlowBackend().models()
 
 
-def test_when_saved_browser_name_exists_then_prefer_its_suffix(child, monkeypatch, tmp_path):
+@pytest.mark.parametrize("extra", [[], [{"status": "failed", "reason": "other transfer refused"}]])
+def test_when_saved_browser_name_exists_then_prefer_its_suffix(child, monkeypatch, tmp_path, extra):
     monkeypatch.setenv("TOBYFLOW_DOWNLOADS", str(tmp_path))
     (tmp_path / "generated.png").write_bytes(PNG + b"old")
     (tmp_path / "generated.webp").write_bytes(PNG + b"new")
@@ -178,11 +179,15 @@ def test_when_saved_browser_name_exists_then_prefer_its_suffix(child, monkeypatc
         reply({"job_id": "list"}),
         reply({"status": "completed", "results": [{"identity": "mine"}]}),
         reply({"job_id": "fetch"}),
-        reply({"status": "completed", "downloads": [{"filename": "generated.webp", "actual_resolution": "2k"}]}),
+        reply(
+            {"status": "completed", "downloads": [{"filename": "generated.webp", "actual_resolution": "2k"}]}, *extra
+        ),
     ]
     token = "i2i:sample?runner_id=panel&provider=flow&size=2k"
     result = TobyFlowBackend().query(token)
     assert result.files[0].read_bytes() == PNG + b"new"
+    if extra:
+        assert "other transfer refused" in str(result.raw["failures"])
 
 
 def test_when_tobyflow_returns_audio_as_reference_then_refuse_before_submission(child, tmp_path):
@@ -217,8 +222,8 @@ def test_when_only_one_of_two_returned_then_report_original_id(child, wire):
         reply({"job_id": "abc"}),
         reply({"status": "completed"}, f'IMAGE {{"url":"{URL}"}}'),
     ]
-    with pytest.raises(BackendError, match=r"t2i:abc.*1 of 2"):
-        TobyFlowBackend().generate(MediaRequest("t2i", "sun", params={"count": 2}))
+    result = TobyFlowBackend().generate(MediaRequest("t2i", "sun", params={"count": 2}))
+    assert "t2i:abc" in result.raw["failures"][0] and "1 of 2" in result.raw["failures"][0]
     assert child.call_count == 4
     assert Path("sun.png").read_bytes() == PNG
 
@@ -388,8 +393,8 @@ def test_opencli_cannot_inject_credit_approval(child):
 def test_opencli_partial_result_reports_retrievable_tile(child):
     child.return_value = subprocess.CompletedProcess([], 0, '[{"id":"tile","project":"book"}]', "")
     request = MediaRequest("t2i", "sky", params={"engine": "oc", "count": 4, "yes": True, "wait": False})
-    with pytest.raises(BackendError, match=r"1 of 4.*t2i:oc:tile"):
-        TobyFlowBackend().generate(request)
+    result = TobyFlowBackend().generate(request)
+    assert result.job_id.startswith("t2i:oc:tile") and "1 of 4" in str(result.raw["failures"])
     child.assert_called_once()
     assert child.call_args.args[0][-3:] == ["--yes", "--", "sky"]
 
@@ -488,10 +493,10 @@ def test_query_when_browser_batch_fails_then_save_available_item_before_error(
         reply({"status": "completed", "downloads": [{"filename": "generated.png", "actual_resolution": "2k"}]}),
     ]
     token = "t2i:sample?runner_id=panel&provider=flow&size=2k&count=2"
-    with pytest.raises(BackendError, match="1 of 2") as exc:
-        TobyFlowBackend().query(token, output=Path("first.png"))
-    assert token in str(exc.value) and "second item rejected" in str(exc.value)
-    assert "first.png" in str(exc.value) and Path("first.png").read_bytes() == PNG
+    result = TobyFlowBackend().query(token, output=Path("first.png"))
+    failures = str(result.raw["failures"])
+    assert token in failures and "second item rejected" in failures and "1 of 2" in failures
+    assert result.files == (Path("first.png"),) and Path("first.png").read_bytes() == PNG
 
 
 @pytest.mark.parametrize("wait", [False, True])
@@ -505,16 +510,13 @@ def test_opencli_when_partial_batch_then_save_before_reporting_on_collect(child,
 
     child.side_effect = respond
     request = MediaRequest("t2i", "sky", params={"engine": "oc", "count": 2, "wait": wait}, output=Path("first.png"))
+    result = TobyFlowBackend().generate(request)
     if not wait:
-        with pytest.raises(BackendError, match="1 of 2") as exc:
-            TobyFlowBackend().generate(request)
-        token = str(exc.value).split("query: ")[1]
-    with pytest.raises(BackendError, match="1 of 2") as exc:
-        if wait:
-            TobyFlowBackend().generate(request)
-        else:
-            TobyFlowBackend().query(token, output=Path("first.png"))
-    assert "first.png" in str(exc.value) and Path("first.png").read_bytes() == PNG
+        assert result.job_id and "1 of 2" in str(result.raw["failures"])
+        result = TobyFlowBackend().query(result.job_id, output=Path("first.png"))
+    assert "1 of 2" in str(result.raw["failures"])
+    assert result.files == (Path("first.png"),) and Path("first.png").read_bytes() == PNG
+    assert child.call_count == 2
 
 
 def test_query_when_first_download_fails_then_still_save_other_item(child, monkeypatch, tmp_path):
@@ -530,9 +532,9 @@ def test_query_when_first_download_fails_then_still_save_other_item(child, monke
         reply({"status": "completed", "downloads": [{"filename": "generated.png", "actual_resolution": "2k"}]}),
     ]
     token = "t2i:sample?runner_id=panel&provider=flow&size=2k&count=2"
-    with pytest.raises(BackendError, match="expired") as exc:
-        TobyFlowBackend().query(token, output=Path("second.png"))
-    assert "second.png" in str(exc.value) and Path("second.png").read_bytes() == PNG
+    result = TobyFlowBackend().query(token, output=Path("second.png"))
+    assert "expired" in str(result.raw["failures"])
+    assert result.files == (Path("second.png"),) and Path("second.png").read_bytes() == PNG
 
 
 @pytest.mark.parametrize("engine", ["tf", "oc"])
@@ -592,3 +594,35 @@ def test_generate_when_unrelated_runner_failed_then_use_online_one(child):
     result = TobyFlowBackend().generate(MediaRequest("t2i", "sun", params={"wait": False}))
     assert result.job_id
     assert json.loads(child.call_args.kwargs["input"])["runner_id"] == "panel"
+
+
+def test_opencli_keeps_valid_tile_alongside_malformed_item(child):
+    child.return_value = reply([None, {"id": "tile", "project": "book"}])
+    request = MediaRequest("t2i", "sky", params={"engine": "oc", "count": 2, "wait": False})
+    result = TobyFlowBackend().generate(request)
+    assert result.job_id.startswith("t2i:oc:tile") and "1 of 2" in str(result.raw["failures"])
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize("target", ["resolution", "option"])
+def test_failed_selected_resolution_blocks_generation(child, target):
+    from copy import deepcopy
+
+    catalogue = deepcopy(CATALOGUE)
+    resolution = catalogue["provider_models"][0]["config"]["generation_resolutions"]
+    (resolution if target == "resolution" else resolution["options"][0])["success"] = False
+    child.side_effect = [reply(catalogue), reply(RUNNERS), reply({"job_id": "paid"})]
+    with pytest.raises(BackendError, match="success"):
+        TobyFlowBackend().generate(MediaRequest("t2i", "sky", params={"wait": False}))
+    child.assert_called_once()
+
+
+def test_refused_saved_result_never_delivered(child):
+    child.side_effect = [
+        reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
+        reply({"job_id": "list"}),
+        reply({"status": "completed", "results": [{"identity": "mine", "status": "failed", "reason": "policy"}]}),
+    ]
+    with pytest.raises(BackendError, match="policy"):
+        TobyFlowBackend().query("t2i:sample?runner_id=panel&provider=flow&size=2k")
+    assert child.call_count == 3

@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from tests.conftest import PNG, Wire
-from twat_genai import BackendError, MediaRequest, generate, get_backend, query
+from twat_genai import BackendError, MediaRequest, MediaResult, generate, get_backend, query
 from twat_genai.backends import _http, _mcp
 
 URL = "https://media.test/done.png"
@@ -29,6 +29,16 @@ def child(monkeypatch: pytest.MonkeyPatch, wire: Wire) -> Mock:
 
 def reply(data: object, code: int = 0) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], code, json.dumps(data), "")
+
+
+def assert_partial(result: MediaResult, reason: str) -> str:
+    assert result.files == (Path("result.png"),) and result.files[0].read_bytes() == PNG
+    assert result.urls == (URL,)
+    failures = result.raw["failures"]
+    assert isinstance(failures, list)
+    message = "\n".join(failures)
+    assert reason in message
+    return message
 
 
 @pytest.mark.parametrize(
@@ -158,10 +168,11 @@ def test_query_when_structured_refusal_then_report_reason_once(
 
 
 @pytest.mark.parametrize("content", [None, 42, "wrong", {}])
-def test_query_when_malformed_content_without_refusal_then_unreadable(child: Mock, content: object) -> None:
-    child.return_value = reply({"content": content, "status": "completed", "url": PREVIEW})
-    assert query("higgsfield", "t2i:one").raw["status"] == "unreadable"
-    assert child.call_count == _http.JOB_ATTEMPTS
+def test_query_when_malformed_content_then_keep_completed_media(child: Mock, content: object) -> None:
+    child.return_value = reply({"content": content, "status": "completed", "url": URL})
+    result = query("higgsfield", "t2i:one")
+    assert result.urls == (URL,) and result.files[0].read_bytes() == PNG
+    child.assert_called_once()
 
 
 def test_query_when_one_failed_read_then_recovers(child: Mock, wire: Wire) -> None:
@@ -172,7 +183,7 @@ def test_query_when_one_failed_read_then_recovers(child: Mock, wire: Wire) -> No
 
 @pytest.mark.parametrize("backend", ["higgsfield", "magnific", "pollo", "pollo-cli"])
 @pytest.mark.parametrize("resume", [False, True])
-def test_partial_batch_saves_before_error(
+def test_partial_batch_saves_and_reports_failure(
     child: Mock, backend: str, resume: bool, monkeypatch: pytest.MonkeyPatch, wire: Wire
 ) -> None:
     failed = {"status": "failed", "reason": "policy", "url": PREVIEW}
@@ -189,13 +200,12 @@ def test_partial_batch_saves_before_error(
     monkeypatch.setattr(adapter, "build", lambda *_: [adapter.exe, "submit"])
     child.side_effect = replies if resume else [reply({"job_ids": ids.split(",")}), *replies]
     token = "t2i:" + ids
-    with pytest.raises(BackendError, match=token) as error:
-        if resume:
-            adapter.query(token, output=Path("result.png"))
-        else:
-            adapter.generate(MediaRequest("t2i", "test", output=Path("result.png")))
-    assert "policy" in str(error.value) and "result.png" in str(error.value)
-    assert Path("result.png").read_bytes() == PNG
+    if resume:
+        result = adapter.query(token, output=Path("result.png"))
+    else:
+        result = adapter.generate(MediaRequest("t2i", "test", output=Path("result.png")))
+    message = assert_partial(result, "policy")
+    assert ("one failed" if backend == "higgsfield" else f"{ids} item 1 failed") in message
     assert [str(r.url) for r in wire.requests] == [URL]
 
 
@@ -248,11 +258,11 @@ def test_pixverse_invalid_key_rejected_before_discovery(child: Mock, key: object
     child.assert_not_called()
 
 
-def test_failed_submission_with_id_never_returns_pending(child: Mock) -> None:
+def test_failed_submission_with_id_returns_token_and_reason(child: Mock) -> None:
     child.return_value = reply({"status": "failed", "job_id": "abc", "reason": "policy"})
-    with pytest.raises(BackendError, match="policy") as error:
-        generate("t2i", "test", backend="higgsfield", wait=False)
-    assert "t2i:abc" in str(error.value)
+    result = generate("t2i", "test", backend="higgsfield", wait=False)
+    assert result.job_id == "t2i:abc" and not result.files
+    assert "policy" in "\n".join(result.raw["failures"])
     child.assert_called_once()
 
 
@@ -318,9 +328,9 @@ def test_query_when_one_tile_times_out_then_save_other(child: Mock) -> None:
 
     child.side_effect = execute
     token = "t2i:oc:first?project=p&size=4k,oc:second?project=p&size=4k"
-    with pytest.raises(BackendError, match="first") as error:
-        query("tobyflow", token, output="result.png")
-    assert "result.png" in str(error.value) and Path("result.png").read_bytes() == PNG
+    result = query("tobyflow", token, output="result.png")
+    assert result.job_id == "t2i:oc:first?project=p&size=4k"
+    assert result.files == (Path("result.png"),) and result.files[0].read_bytes() == PNG
 
 
 @pytest.mark.parametrize(("name", "field"), [("pollo", "generations"), ("magnific", "results")])
@@ -332,9 +342,9 @@ def test_immediate_batch_saves_only_confirmed_rows(
     monkeypatch.setattr(backend, "build", lambda *_: [backend.exe, "submit"])
     rows = [{"status": "completed", "url": URL}, {"status": "failed", "reason": "policy", "url": PREVIEW}]
     child.return_value = reply({**outer, field: rows})
-    with pytest.raises(BackendError, match="policy"):
-        backend.generate(MediaRequest("t2i", "test", output=Path("result.png")))
-    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
+    result = backend.generate(MediaRequest("t2i", "test", output=Path("result.png")))
+    assert "item 2 failed" in assert_partial(result, "policy")
+    assert [str(r.url) for r in wire.requests] == [URL]
     child.assert_called_once()
 
 
@@ -350,9 +360,8 @@ def test_immediate_batch_saves_only_confirmed_rows(
 def test_query_when_outer_batch_refused_then_save_completed_rows(child: Mock, extra: dict, wire: Wire) -> None:
     rows = [{"status": "failed", "reason": "policy"}, {"status": "completed", "url": URL}]
     child.return_value = reply({"success": False, "allTerminal": True, "results": rows, **extra})
-    with pytest.raises(BackendError, match="policy") as error:
-        query("magnific", "t2i:one,two", output="result.png")
-    assert "result.png" in str(error.value) and Path("result.png").read_bytes() == PNG
+    result = query("magnific", "t2i:one,two", output="result.png")
+    assert "item 1 failed" in assert_partial(result, "policy")
     assert [str(r.url) for r in wire.requests] == [URL]
     child.assert_called_once()
 
@@ -365,9 +374,9 @@ def test_magnific_query_error_with_completed_rows(child: Mock, wire: Wire) -> No
             "results": [{"status": "failed"}, {"status": "completed", "url": URL}],
         }
     )
-    with pytest.raises(BackendError, match="partial failure"):
-        query("magnific", "t2i:a,b", output="result.png")
-    assert Path("result.png").read_bytes() == PNG and len(wire.requests) == 1
+    result = query("magnific", "t2i:a,b", output="result.png")
+    assert "item 1 failed" in assert_partial(result, "partial failure")
+    assert len(wire.requests) == 1
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
@@ -399,26 +408,24 @@ def test_cli_when_batch_reports_failure_then_save_completed_and_exit(
 def test_query_when_item_refused_then_only_save_its_completed_sibling(child: Mock, wire: Wire) -> None:
     refused = {"ok": False, "reason": "denied", "status": "completed", "url": PREVIEW}
     child.return_value = reply({"results": [refused, {"status": "completed", "url": URL}]})
-    with pytest.raises(BackendError, match="denied"):
-        query("magnific", "t2i:one,two", output="result.png")
-    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
+    result = query("magnific", "t2i:one,two", output="result.png")
+    assert "item 1 failed" in assert_partial(result, "denied")
+    assert [str(r.url) for r in wire.requests] == [URL]
 
 
 def test_query_when_only_batch_reports_failure_then_still_report_it(child: Mock) -> None:
     batch = {"ok": False, "message": "partial failure", "results": [{"status": "completed", "url": URL}]}
     child.return_value = reply({"structuredContent": batch})
-    with pytest.raises(BackendError, match="partial failure"):
-        query("magnific", "t2i:one", output="result.png")
-    assert Path("result.png").read_bytes() == PNG
+    result = query("magnific", "t2i:one", output="result.png")
+    assert_partial(result, "partial failure")
 
 
 def test_pollo_when_unreadable_sibling_does_not_hide_explicit_failure(child: Mock) -> None:
     child.return_value = reply(
         {"generations": [{}, {"status": "failed", "reason": "policy"}, {"status": "succeed", "url": URL}]}
     )
-    with pytest.raises(BackendError, match="policy"):
-        query("pollo", "t2i:abc", output="result.png")
-    assert Path("result.png").read_bytes() == PNG
+    result = query("pollo", "t2i:abc", output="result.png")
+    assert "item 2 failed" in assert_partial(result, "policy")
 
 
 @pytest.mark.parametrize(
@@ -434,8 +441,27 @@ def test_query_mixed_envelope_only_publishes_successes(
     if backend == "magnific":
         payload = {"isError": True, "structuredContent": payload}
     child.return_value = reply(payload, int(backend in ("magnific", "pollo-cli")))
-    with pytest.raises(BackendError, match="policy") as error:
-        query(backend, "t2i:abc", output="result.png")
-    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
-    assert "item 2 failed" in str(error.value) and "item 3" not in str(error.value)
+    result = query(backend, "t2i:abc", output="result.png")
+    message = assert_partial(result, "policy")
+    assert [str(r.url) for r in wire.requests] == [URL]
+    assert "item 2 failed" in message and "item 3" not in message
     child.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "answer", [{"status": "failed", "job_id": "one", "error": "policy"}, {"status": "failed", "id": "one"}]
+)
+@pytest.mark.parametrize("backend", ["higgsfield", "magnific", "runway"])
+def test_query_when_job_failed_and_names_itself_then_raise(child: Mock, backend: str, answer: dict) -> None:
+    child.return_value = reply(answer)
+    with pytest.raises(BackendError, match="t2i:one"):
+        query(backend, "t2i:one")
+
+
+def test_generate_when_upload_name_contains_error_then_continue(child: Mock) -> None:
+    child.side_effect = [
+        reply({"identifier": "ref", "url": "https://media.test/error.png", "file_name": "failed-error.png"}),
+        reply({"job_id": "one"}),
+    ]
+    result = generate("i2i", "cat", backend="magnific", images=["https://media.test/error.png"], wait=False)
+    assert result.job_id == "i2i:one"

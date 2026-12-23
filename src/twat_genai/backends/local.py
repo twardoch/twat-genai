@@ -56,6 +56,7 @@ _OPTIONS: dict[str, dict[str, Callable[[str], Any]]] = {
 _CHOICES = {
     "device": ("mps", "cuda", "cpu"),
     "pn": ("0.06M", "0.25M", "1M"),
+    "quantize": (3, 4, 5, 6, 8),
     "lora": qwen_gguf.ADAPTERS,
 }
 
@@ -124,7 +125,7 @@ def _arguments(request: MediaRequest, runner: str, variant: str) -> list[str]:
             msg = f"Invalid {runner} option {key}: {exc}"
             raise BackendError(msg) from exc
         if (
-            (name in _CHOICES and text not in _CHOICES[name])
+            (name in _CHOICES and params[name] not in _CHOICES[name])
             or (name in {"steps", "cfg", "timeout", "lora-strength"} and params[name] <= 0)
             or (name == "server" and not text.startswith(("http://", "https://")))
         ):

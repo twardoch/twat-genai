@@ -9,7 +9,6 @@ from twat_genai.backends.base import BackendError, MediaRequest
 class HiggsfieldBackend(CLIBackend):
     name = "higgsfield"
     completed_states = frozenset({"done", "completed", "succeeded"})
-    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     submit_timeout = 300
     exe = "mcx-higgsfield"
     status_tool = "higgsfield--job-status"
@@ -21,7 +20,8 @@ class HiggsfieldBackend(CLIBackend):
         cursor = None
         while True:
             data = run(
-                command(self.exe, "higgsfield--models-explore", {"action": "list", "limit": 100, "after": cursor})
+                command(self.exe, "higgsfield--models-explore", {"action": "list", "limit": 100, "after": cursor}),
+                kind="listing",
             )
             if not isinstance(data.get("items"), list):
                 msg = "Higgsfield catalogue has no items list"
@@ -45,17 +45,16 @@ class HiggsfieldBackend(CLIBackend):
         if _io.is_url(image):
             if dry:
                 return image
-            return str(
-                run(command(self.exe, "higgsfield--media-import-url", {"type": "image", "url": image}))["media_id"]
-            )
+            args = command(self.exe, "higgsfield--media-import-url", {"type": "image", "url": image})
+            return str(run(args, kind="preparation")["media_id"])
         name, data, mime = _io.image_file(image)
         if dry:
             return image
-        info = run(command(self.exe, "higgsfield--media-upload", {"filename": name, "content_type": mime}))["uploads"][
-            0
-        ]
+        args = command(self.exe, "higgsfield--media-upload", {"filename": name, "content_type": mime})
+        info = run(args, kind="preparation")["uploads"][0]
         _http.submit("PUT", info["upload_url"], headers={"Content-Type": mime}, content=data)
-        run(command(self.exe, "higgsfield--media-confirm", {"type": "image", "media_id": info["media_id"]}))
+        confirm = command(self.exe, "higgsfield--media-confirm", {"type": "image", "media_id": info["media_id"]})
+        run(confirm, kind="preparation")
         return str(info["media_id"])
 
     def build(self, request: MediaRequest, params: Data) -> list[str]:

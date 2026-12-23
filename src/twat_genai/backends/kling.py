@@ -6,6 +6,7 @@ from pathlib import Path
 from loguru import logger
 
 from twat_genai.backends._mcp import CLIBackend, Data, run
+from twat_genai.backends._mcp_results import selected
 from twat_genai.backends._secrets import compact, is_url
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
@@ -23,7 +24,7 @@ def _reference(image: str) -> str:
 
 
 def _catalogue() -> Data:
-    catalogue = run(["kling", "who_am_i", "--quiet"]).get("availableModels")
+    catalogue = run(["kling", "who_am_i", "--quiet"], kind="listing").get("availableModels")
     if not isinstance(catalogue, dict):
         msg = "Kling returned no availableModels"
         raise BackendError(msg)
@@ -37,7 +38,6 @@ def _models(group: Data | list[Data]) -> list[Data]:
 class KlingBackend(CLIBackend):
     name = exe = "kling"
     completed_states = frozenset({"succeed", "succeeded", "completed", "partial_completed"})
-    failed_states = frozenset({"cancelled", "failure", "rejected", "failed", "error", "canceled"})
 
     def models(self) -> list[Data]:
         rows = [
@@ -63,10 +63,12 @@ class KlingBackend(CLIBackend):
             msg = "count must be a positive integer"
             raise BackendError(msg)
         model = request.model
-        fields = set()
+        fields: Data = {}
         if not request.dry_run:
-            group = _catalogue().get(tool, [])
-            choices = {m["model"]: m for m in _models(group)}
+            group = selected(_catalogue()).get(tool, [])
+            if isinstance(group, dict):
+                selected(group)
+            choices = {m["model"]: m for m in _models(group) if m.get("model")}
             if model is None:
                 model = group.get("defaultModel") if isinstance(group, dict) else None
                 if model is None and request.operation == "i2i":
@@ -74,7 +76,7 @@ class KlingBackend(CLIBackend):
             if model not in choices:
                 msg = f"Choose model from {tool}: {', '.join(choices)}"
                 raise BackendError(msg)
-            fields = {a["name"] for a in choices[model].get("arguments", [])}
+            fields = {a["name"]: a for a in selected(choices[model]).get("arguments", [])}
         aliases = {
             "aspect_ratio": params.pop("ratio", None),
             "img_resolution" if tool.endswith("image") else "resolution": params.pop("resolution", None),
@@ -91,9 +93,11 @@ class KlingBackend(CLIBackend):
         for key, value in params.items():
             if value is None:
                 continue
-            if not request.dry_run and key not in fields:
-                msg = f"{model} does not declare argument {key}"
-                raise BackendError(msg)
+            if not request.dry_run:
+                if key not in fields:
+                    msg = f"{model} does not declare argument {key}"
+                    raise BackendError(msg)
+                selected(fields[key])
             args.extend(["--" + key, str(value).lower() if isinstance(value, bool) else str(value)])
         for ref in refs:
             args.extend(["--image", ref])
@@ -110,12 +114,12 @@ class KlingBackend(CLIBackend):
         if not value or value.startswith("-"):
             msg = "Invalid Kling generation ID"
             raise BackendError(msg)
-        return run([self.exe, "query_tasks", value, "--quiet"], allow_partial=True)
+        return run([self.exe, "query_tasks", value, "--quiet"], kind="result")
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:  # noqa: ARG002
         if str(data.get("status", "")).lower() == "partial_completed":
             logger.warning("Kling only partially completed this generation")
-        works = data.get("works", [])
+        works = data.get("works", [data])
         if job.startswith("clean:"):
             urls = [work.get("urlWithoutWatermark") or work.get("url_without_watermark") for work in works]
         else:

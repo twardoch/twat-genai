@@ -12,13 +12,12 @@ from twat_genai.backends.base import BackendError, MediaRequest
 class RunwayBackend(CLIBackend):
     name = "runway"
     completed_states = frozenset({"completed", "succeeded"})
-    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     exe = "mcx-runway2"
     status_tool = "get-task"
     status_field = "id"
 
     def models(self) -> list[Data]:
-        data = run(command(self.exe, "whoami", {}))
+        data = run(command(self.exe, "whoami", {}), kind="listing")
         result = []
         for key, group in data.items():
             if not key.startswith("available") or "model" not in key.lower():
@@ -34,7 +33,7 @@ class RunwayBackend(CLIBackend):
     def _upload(self, source: str) -> str:
         filename, content, mime = _io.image_file(source)
         params = {"filename": filename, "file_size": len(content), "mime_type": mime}
-        info = json.dumps(run(command(self.exe, "init-upload", params)))
+        info = json.dumps(run(command(self.exe, "init-upload", params), kind="preparation"))
         upload = re.search(r"uploadId:\s*([0-9a-f-]{36})", info)
         url = re.search(r'-X PUT [\\]*"([^"\\]+)', info)
         if not upload or not url:
@@ -42,7 +41,7 @@ class RunwayBackend(CLIBackend):
             raise BackendError(msg)
         response = _http.submit("PUT", url[1], headers={"Content-Type": mime}, content=content)
         parts = [{"partNumber": 1, "etag": response.headers["etag"].strip('"')}]
-        done = run(command(self.exe, "complete-upload", {"upload_id": upload[1], "parts": parts}))
+        done = run(command(self.exe, "complete-upload", {"upload_id": upload[1], "parts": parts}), kind="preparation")
         if done.get("assetUrl"):
             return str(done["assetUrl"])
         urls = re.findall(r'https://[^\s"<>\\]+', json.dumps(done))
