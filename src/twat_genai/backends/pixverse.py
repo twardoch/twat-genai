@@ -33,6 +33,7 @@ def _find(data: Any, keys: set[str]) -> list[str]:
 
 class PixverseBackend(CLIBackend):
     name = exe = "pixverse"
+    status_field = "task_id"  # A video ID in a reply names the output.
     completed_states = frozenset({"completed", "success", "succeeded"})
 
     def models(self) -> list[Data]:

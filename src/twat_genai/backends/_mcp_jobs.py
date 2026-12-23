@@ -133,10 +133,11 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, se
         return None if any(map(_running, own.values())) and not outcomes & {"failed", "unreadable"} else True
 
     _http.poll(check, timeout=timeout, interval=5)
+    ours = {link for states in own.values() for s in states for link in _links(s)}
+    loose = [s for s in loose if s.outcome == "failed" or not ours.intersection(_links(s))]
     if not any(map(_running, own.values())):
         # Every job has its own answer, so finished media beyond those is not ours.
-        ours = {link for states in own.values() for s in states for link in _links(s)}
-        others.update({_name(s): s for s in loose if s.outcome == "completed" and not ours.intersection(_links(s))})
+        others.update({_name(s): s for s in loose if s.outcome == "completed"})
         loose = [s for s in loose if s.outcome == "failed"]
     return Match(own, loose, list(others.values()))
 

@@ -37,6 +37,10 @@ def prepare(extra: dict) -> dict:
         "Upload\nfailed",
         "Upload\tfailed",
         "request_id=1;failed",
+        "Error:cat.png",
+        "upload-failed:cat.png",
+        "failed:https://media.test/a.png",
+        "https://media.test/a.png;upload-failed",
     ],
 )
 def test_preparation_when_refused_in_one_word_then_never_pay(child: Mock, field: str, words: str) -> None:

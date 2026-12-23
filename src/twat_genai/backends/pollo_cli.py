@@ -16,6 +16,7 @@ class PolloCLIBackend(CLIBackend):
     completed_states = frozenset({"succeed", "completed", "succeeded"})
     submit_timeout = 300
     status_rows = "generations"
+    status_field = "task_id"  # A generation ID in a reply names one output.
     exe = "pollo"
 
     def models(self) -> list[Data]:

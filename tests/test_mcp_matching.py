@@ -55,6 +55,38 @@ def test_job_ids_when_row_is_an_input_then_ignore_it(group: str, mark: dict, fal
     assert _mcp_results.job_ids({group: rows[1:]}, fallback=fallback) == []
 
 
+INPUT = "https://media.test/input.png"
+INPUT_ROWS = [
+    {"id": "P", "type": "input", "status": "uploaded", "url": INPUT},
+    {"type": "input", "status": "completed", "url": INPUT},
+    {"type": "input", "status": "running", "url": INPUT},
+    {"type": "input", "url": INPUT},
+]
+
+
+@pytest.mark.parametrize("source", INPUT_ROWS)
+@pytest.mark.parametrize("wait", [True, False])
+def test_generate_when_reply_lists_an_input_then_ignore_it(child: Mock, source: dict, wait: bool, wire: Wire) -> None:
+    child.side_effect = [
+        reply({"items": [{"job_id": "J", **RUNNING}, source]}),
+        reply({"job_id": "J", "status": "completed", "items": [source, {"url": URL}]}),
+    ]
+    result = generate("t2i", "cat", backend="higgsfield", wait=wait)
+    assert "failures" not in result.raw and INPUT not in [str(r.url) for r in wire.requests]
+    assert (result.job_id, result.urls) == ((None, (URL,)) if wait else ("t2i:J", ()))
+
+
+@pytest.mark.parametrize("source", INPUT_ROWS)
+@pytest.mark.parametrize("order", [1, -1])
+def test_batch_when_reply_lists_an_input_then_match_the_others_by_position(
+    child: Mock, source: dict, order: int, wire: Wire
+) -> None:
+    child.return_value = reply({"results": [source, done("a"), done("b")][::order]})
+    result = query("magnific", "t2i:a,b")
+    assert len(result.files) == 2 and result.job_id is None and "failures" not in result.raw
+    assert INPUT not in [str(r.url) for r in wire.requests]
+
+
 # --- 5. Flow tiles ---
 
 
@@ -222,6 +254,29 @@ def test_query_when_outputs_share_the_job_id_then_save_all(child: Mock) -> None:
     assert result.urls == (done("x")["url"], done("y")["url"]) and result.job_id is None
 
 
+@pytest.mark.parametrize(
+    ("backend", "answer"),
+    [
+        ("pixverse", {"status": "completed", "video_id": "V", "video_url": URL}),
+        ("pollo-cli", {"generations": [{"generationId": "g1", "status": "succeed", "url": URL}]}),
+    ],
+)
+def test_query_when_native_cli_names_the_output_then_save_it(child: Mock, backend: str, answer: dict) -> None:
+    child.return_value = reply(answer)
+    result = query(backend, "t2v:T")
+    assert result.urls == (URL,) and result.job_id is None and "failures" not in result.raw
+
+
+def test_wait_when_unnamed_output_is_later_named_then_save_it_once(child: Mock) -> None:
+    signed = {**done("a", identifier="a"), "url": done("a")["url"] + "?sig=2"}
+    child.side_effect = itertools.chain(
+        [reply({"results": [done("a")]})],
+        itertools.repeat(reply({"results": [signed, {"identifier": "b", **RUNNING}]})),
+    )
+    result = collect("magnific", ["a", "b"], {}, 20)
+    assert result.urls == (signed["url"],) and result.job_id and pending(result) == ["b"]
+
+
 # --- The invariant ---
 
 ROWS = {"done": done, "failed": lambda _: FAILED, "running": lambda _: RUNNING}
@@ -274,7 +329,8 @@ def replies(cases: dict[str, str], name: str) -> object:
 
     def execute(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         asked = json.loads(args[args.index("--identifiers") + 1]) if name == "magnific" else [args[-1]]
-        return reply({"results": [rows[job] for job in rows if job in asked and rows[job]]})
+        answers = [rows[job] for job in rows if job in asked and rows[job]]
+        return reply({"results": [*answers, INPUT_ROWS[0]] if answers else []})
 
     return execute
 

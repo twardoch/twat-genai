@@ -21,7 +21,7 @@ REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insuffi
 DESCRIPTIVE = re.compile(r"(?!error)[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
 # Links and media file names inside a sentence say nothing about the outcome.
-NAMES = re.compile(r"https?://\S+|\S{1,200}\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)\b", re.I)
+NAMES = re.compile(r"https?://[^\s;|]+|[^\s:;,=|]{1,200}\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)\b", re.I)
 # The last word of a field that names something. Such a value may contain "error" without reporting one.
 REFERENCE = frozenset(
     {"id", "ids", "identifier", "uuid", "key", "file", "filename", "path", "url", "uri", "href", "src"}
@@ -217,8 +217,10 @@ def field_ids(data: Data, fields: tuple[str, ...]) -> list[str]:
     return [str(v) for v in values if type(v) in (str, int) and str(v).strip()]
 
 
-def _is_input(row: Data) -> bool:
-    return str(row.get("type", "")).lower() == "input" or str(row.get("status", "")).lower() == "uploaded"
+def _is_input(row: object) -> bool:
+    return isinstance(row, dict) and (
+        str(row.get("type", "")).lower() == "input" or str(row.get("status", "")).lower() == "uploaded"
+    )
 
 
 def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
@@ -254,6 +256,12 @@ def result_failed(data: Data) -> bool:
     return any(_failed(data.get(key)) for key in RESULT_FIELDS) and not media(data)
 
 
+def _without_inputs(value: object) -> object:
+    if isinstance(value, list):
+        return [item for item in value if not _is_input(item)]
+    return None if _is_input(value) else value
+
+
 def _without_failed(value: object) -> object:
     if isinstance(value, list):
         return [item for item in value if not _failed(item)]
@@ -265,6 +273,7 @@ def media(data: Data) -> list[str]:
     if isinstance(data.get("rawUrl"), str) and _io.is_url(data["rawUrl"]):
         return [data["rawUrl"]]
     result = []
+    data = {key: _without_inputs(value) for key, value in data.items()}
     good = {key: _without_failed(value) for key, value in data.items()}
     if any(data.get(key) and not good[key] for key in RESULT_FIELDS):
         # When the result itself failed, an image field shows the input.
@@ -309,7 +318,7 @@ def status(reply: Data, completed: frozenset[str]) -> Status:
 def running_rows(data: Data) -> list[Status]:
     """Find listed jobs that still run beside finished output. An unknown word there may mean anything."""
     rows = [row for key in JOB_GROUPS for row in (data[key] if isinstance(data.get(key), list) else [data.get(key)])]
-    states = [status(row, COMPLETED) for row in rows if isinstance(row, dict)]
+    states = [status(row, COMPLETED) for row in rows if isinstance(row, dict) and not _is_input(row)]
     return [
         s._replace(position=0)
         for s in states
@@ -320,7 +329,7 @@ def running_rows(data: Data) -> list[Status]:
 def batch_rows(data: Data, field: str = "") -> list[Data]:
     rows: list[Data] = []
     for key in BATCH_FIELDS:
-        values = data.get(key)
+        values = _without_inputs(data.get(key))
         if isinstance(values, list) and (
             key == field or any(isinstance(v, dict) and ("status" in v or "state" in v or refused(v)) for v in values)
         ):
