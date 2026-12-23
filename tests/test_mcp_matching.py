@@ -52,7 +52,9 @@ def test_submission_when_rows_use_different_id_fields_then_poll_all(child: Mock,
 def test_job_ids_when_row_is_an_input_then_ignore_it(group: str, mark: dict, fallback: bool) -> None:
     rows = [{"job_id": "a", **RUNNING}, {"id": "input", "status": "completed", **mark}]
     assert _mcp_results.job_ids({group: rows}, fallback=fallback) == ["a"]
-    assert _mcp_results.job_ids({group: rows[1:]}, fallback=fallback) == []
+    # Without any other ID, an uploaded row may be the paid job. A row marked as an input never is.
+    alone = ["input"] if fallback and "type" not in mark else []
+    assert _mcp_results.job_ids({group: rows[1:]}, fallback=fallback) == alone
 
 
 INPUT = "https://media.test/input.png"

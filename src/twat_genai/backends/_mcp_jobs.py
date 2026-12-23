@@ -26,7 +26,7 @@ from twat_genai.backends._mcp_results import (
     running_rows,
     states_of,
 )
-from twat_genai.backends._secrets import compact, redact
+from twat_genai.backends._secrets import compact, redact, redact_reply
 from twat_genai.backends.base import BackendError, MediaRequest, MediaResult, Operation
 
 if TYPE_CHECKING:
@@ -39,9 +39,6 @@ def _states(backend: CLIBackend, reply: Data) -> list[Status]:
         for layer in reply.get("reports", [reply])
         for state in states_of(layer, backend.completed_states, backend.status_rows)
     ]
-    if reply.get("allTerminal") is False and not any(s.outcome == "running" for s in states):
-        states.append(Status("running", "running", reply))
-        states = [s for s in states if s.outcome != "unreadable"]
     if reply.get("command_error"):
         states.append(Status("failed", "error", {"error": reply["command_error"]}))
     return states
@@ -57,14 +54,16 @@ def _match(backend: CLIBackend, asked: list[str], requested: list[str], reply: D
     def label(states: list[Status]) -> list[Status]:
         return [s._replace(label=f"{name} item {s.position}" if s.position else name or backend.name) for s in states]
 
-    return Match({job: label(own) for job, own in found.own.items()}, label(found.loose), label(found.others))
+    own = {job: label(answers) for job, answers in found.own.items()}
+    return found._replace(own=own, loose=label(found.loose), others=label(found.others))
 
 
 def _read(backend: CLIBackend, job: str, op: Operation) -> tuple[Data, list[Status]]:
     reply = backend.lookup(job, op)
     states = _states(backend, reply)
-    if backend.status_rows and reply.get(backend.status_rows) == []:
-        return reply, [s for s in states if s.outcome != "unreadable"]  # It names no job yet.
+    if reply.get("allTerminal") is False or (backend.status_rows and reply.get(backend.status_rows) == []):
+        # Jobs without an answer are still running.
+        return reply, [s for s in states if s.outcome != "unreadable"]
     if all(s.outcome == "unreadable" for s in states):
         msg = f"Unreadable status for {job}: {compact(reply)}"
         raise _http.ReadError(msg)
@@ -109,13 +108,16 @@ def _merge(new: list[Status], old: list[Status]) -> list[Status]:
 
 
 def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, seed: Match) -> Match:
-    """Ask only about unfinished jobs until each has an answer, one fails or the time is up."""
-    own, loose = dict(seed.own), seed.loose
+    """Ask only about unfinished jobs until each has an answer, one fails or the time is up.
+
+    After a match by position ask about all jobs again: the rows may change places.
+    """
+    own, loose, guessed, unmatched = dict(seed.own), seed.loose, set(seed.guessed), False
     others = {_name(s): s for s in seed.others}
 
     def check() -> bool | None:
-        nonlocal loose
-        waiting = [job for job in ids if _running(own[job])]
+        nonlocal loose, unmatched
+        waiting = ids if guessed else [job for job in ids if _running(own[job])]
         for asked in [waiting] if backend.batch_status else [[job] for job in waiting]:
             try:
                 reply, states = _http.retry_read(partial(_read, backend, ",".join(asked), op))
@@ -125,12 +127,23 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, se
                 reply, states = {}, [Status("failed", "error", {"error": str(exc)})]
             found = _match(backend, asked, ids, reply, states)
             for job, answers in found.own.items():
-                if answers and _running(own[job]):
+                if answers and job in guessed:
+                    own[job] = answers  # The earlier row may have been another job's.
+                elif answers and _running(own[job]):
                     own[job] = _merge(answers, own[job])
+                else:
+                    continue
+                (guessed.add if job in found.guessed else guessed.discard)(job)
             loose = _merge(found.loose, loose)
+            finished = [s for s in found.loose if s.outcome == "completed"]
+            unmatched = reply.get("allTerminal") is True and len(finished) >= len(asked)
             others.update({_name(s): s for s in found.others})
         outcomes = {s.outcome for states in (*own.values(), loose) for s in states}
-        return None if any(map(_running, own.values())) and not outcomes & {"failed", "unreadable"} else True
+        return (
+            None
+            if any(map(_running, own.values())) and not (unmatched or outcomes & {"failed", "unreadable"})
+            else True
+        )
 
     _http.poll(check, timeout=timeout, interval=5)
     ours = {link for states in own.values() for s in states for link in _links(s)}
@@ -183,6 +196,8 @@ def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation,
                     still_open = empty = True
             for item in found:
                 identity = _identity(state)
+                if identity == backend.plain_id(job) and isinstance(item, str):
+                    identity = item.partition("?")[0]  # The job's own ID does not tell its outputs apart.
                 key = f"{job}/{identity}" if identity and len(found) == 1 else str(item)
                 if items.get(_digest(key), item) != item:
                     key = str(item)  # Two rows share an ID, so it does not name one output.
@@ -199,13 +214,15 @@ def collect(
     initial = [*_states(backend, data), *(running_rows(data) if ids else [])]
     found = _match(backend, ids, ids, data, initial)
     outcomes = {s.outcome for states in (*found.own.values(), found.loose) for s in states}
-    # Separate reports, or finished rows for other jobs, do not prove that this media is the final result.
-    unclear = "reports" in data or any(s.outcome != "failed" for s in found.others)
+    # Rows for other jobs, or media in a separate report that names no job, do not prove a final result.
+    strangers = any(s.outcome != "failed" for s in found.others)
+    unclear = {job for job in found.own if strangers or ("reports" in data and job in found.unnamed)}
     submission = (
         not ids
         or timeout is None
         or "failed" in outcomes
-        or (unclear and "completed" in outcomes)
+        or (strangers and "completed" in outcomes)
+        or any(s.outcome == "completed" for job in unclear for s in found.own[job])
         or not _unfinished(job_key, initial, backend.plain_id)
     )
     if not submission and timeout is not None:
@@ -228,7 +245,9 @@ def collect(
     results = {job: _outputs(backend, job, own, op, submission=submission) for job, own in found.own.items()}
     if found.loose:
         results[""] = _outputs(backend, "", found.loose, op, submission=submission)
-    pending = [job for job, r in results.items() if job and (r.open or (submission and (unclear or not r.items)))]
+    pending = [
+        job for job, r in results.items() if job and (r.open or (submission and (job in unclear or not r.items)))
+    ]
     empty = {job for job, r in results.items() if r.empty}
     waiting = list(dict.fromkeys(word for r in results.values() for word in r.words))
     files_to_save = [item for r in results.values() for key, item in r.items.items() if key not in saved]
@@ -249,7 +268,7 @@ def collect(
             if files:
                 failures.append(f"Saved: {', '.join(map(str, files))}")
             raise BackendError("\n".join(failures))
-        data["failures"] = [f"Job {token or backend.name}: {failure}" for failure in failures]
+        data["failures"] = [redact_reply(f"Job {token or backend.name}: {failure}") for failure in failures]
     remaining = ",".join(pending)
     if remaining and saved:
         remaining += "#saved=" + ".".join(sorted(saved))

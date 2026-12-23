@@ -104,7 +104,7 @@ class Backend(ABC):
         """Describe the request that would have been sent."""
         from twat_genai.backends._secrets import compact, redact
 
-        raw = {"dry_run": True, "url": redact(url), "payload": compact(payload, shorten=False)}
+        raw = {"dry_run": True, "url": redact(url), "payload": compact(payload, shorten=False, reply=False)}
         return MediaResult(self.name, request.operation, raw=raw)
 
     def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:  # noqa: ARG002

@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the result itself failed, the input image is no longer saved in its place.
 - A refused upload, confirmation or quote stops a paid command even if the refusal is one word such as `upload-failed`, or spans several lines. Lists of tags or captions that contain words like "failed" no longer block a valid upload.
 - Access tokens and email addresses in JSON error text are hidden in errors, `raw` and command output, including nested or cut-off JSON. Paging tokens and job IDs stay visible.
+- A reply that names the requested job now owns everything inside it, whatever IDs its outputs carry. A finished reply such as `{"id": …, "status": "completed", "results": [{"id": …, "url": …}]}` is saved instead of polling its outputs as jobs.
+- Magnific rows without an identifier may change places between status replies. Every job of the batch is asked about again until all have an answer, so no finished job is lost.
+- A status reply that repeats itself as JSON text no longer leaves saved or failed jobs waiting until the time limit. Waiting also stops when the provider says that everything has ended.
+- One failed row without an identifier no longer hides the jobs that are still running.
+- A finished video is saved when only a side result, such as its thumbnail, failed.
+- Refusals inside any list of an upload or quote reply, or attached to a link or file name, stop the paid command. Harmless values such as `no_error` or a bucket called `error-logs` do not.
+- PixVerse replies that list several image IDs, and a query for a Kling job with and without its watermark, keep every job. A submitted job marked `uploaded` is tracked if it is the only one.
+- Email addresses and tokens in plain error text, in lists and in JSON nested inside text are hidden too.
 
 ## [3.0.0]
 

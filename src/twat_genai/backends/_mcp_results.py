@@ -20,11 +20,18 @@ REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insuffi
 # Text the caller wrote is not a verdict.
 DESCRIPTIVE = re.compile(r"(?!error)[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
-# Links and media file names inside a sentence say nothing about the outcome.
-NAMES = re.compile(r"https?://[^\s;|]+|[^\s:;,=|]{1,200}\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)\b", re.I)
+MEDIA_EXT = r"\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)"
+# A link or file name says nothing about the outcome, but only if nothing else is attached to it.
+CLEAN_NAME = re.compile(
+    rf"""https?://(?!.*{MEDIA_EXT}(?:[^\w?\#&%]|_))[\w.-]+(?::\d+)?(?:[/?\#][^\s,;:|()<>"'\[\]{{}}]*)?|[\w.%+@~-]+{MEDIA_EXT}""",
+    re.I,
+)
+NEGATED = re.compile(r"\W*(?:no errors?|not (?:failed|denied|refused|rejected))\W*", re.I)
 # The last word of a field that names something. Such a value may contain "error" without reporting one.
-REFERENCE = frozenset(
-    {"id", "ids", "identifier", "uuid", "key", "file", "filename", "path", "url", "uri", "href", "src"}
+REFERENCE = re.compile(r"(?:id|identifier|uuid|key|file|filename|path|url|uri|link|href|src|bucket)s?")
+# Strings in these lists describe the input. Every other list may hold a verdict.
+DESCRIPTIVE_LIST = re.compile(
+    r"[\w-]*(?:tag|caption|keyword|prompt|name|title|description|label|categor(?:y|ie)|style|topic|colou?r)s?", re.I
 )
 COMPLETED = frozenset({"done", "completed", "succeed", "succeeded", "success", "partial_completed"})
 RUNNING = frozenset(
@@ -32,15 +39,10 @@ RUNNING = frozenset(
     | {"preparing", "running", "processing", "in_progress", "generating", "rendering", "throttled", "active", "new"}
 )
 BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs", "items", "jobs", "creations")
-OUTPUT_FIELDS = ("url", "output", "output_url", "outputUrl")
+INPUT_FIELDS = ("image", "image_url", "imageUrl", "images")
 RESULT_FIELDS = (
     *BATCH_FIELDS,
     *("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl"),
-)
-# A list of strings under any other field, such as tags, describes the input.
-VERDICT_LIST = re.compile(
-    rf"(?:|{'|'.join(BATCH_FIELDS)}|[\w-]*(?:message|error|reason|code|text|detail|status|state|warning|alert|response)s?)",
-    re.I,
 )
 
 
@@ -80,16 +82,20 @@ def selected(row: Data) -> Data:
 
 def _verdict(text: str, find: Callable[[str], object], *, reference: bool) -> bool:
     """In a name, link or ID a single word is a verdict only on its own: it may contain "error"."""
-    if reference and len(text.split()) == 1:
+    words = text.split()
+    if reference and len(words) == 1:
         text, find = re.sub(r"^\W+|\W+$", "", text), REFUSAL.fullmatch
     else:
-        text = re.sub(r"[\s_-]+", " ", NAMES.sub(" ", text)).strip()
+        rest = [word for word in words if not CLEAN_NAME.fullmatch(word.strip("\"'`()<>[].,;:!"))]
+        text = re.sub(r"[\s_-]+", " ", " ".join(rest)).strip()
+        if NEGATED.fullmatch(text):
+            return False
     return bool(SIGNED_OUT.search(text) or find(text))
 
 
 def _is_reference(field: str) -> bool:
     words = [word.lower() for word in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", field)]
-    return bool(words) and words[-1] in REFERENCE and "error" not in words
+    return bool(words and REFERENCE.fullmatch(words[-1])) and "error" not in words
 
 
 def _check(value: object, key: str = "") -> None:
@@ -111,9 +117,11 @@ def _check(value: object, key: str = "") -> None:
             if not (isinstance(item, str) and DESCRIPTIVE.fullmatch(field)):
                 _check(item, field)
     elif isinstance(value, list):
-        if VERDICT_LIST.fullmatch(key) or not all(isinstance(item, str) for item in value):
-            for item in value:
+        for item in value:
+            if not isinstance(item, str):
                 _check(item)
+            elif not DESCRIPTIVE_LIST.fullmatch(key):
+                _check(item, key)
     elif isinstance(value, str) and _verdict(value, REFUSAL.search, reference=_is_reference(key)):
         raise BackendError(value)
 
@@ -191,17 +199,18 @@ def _merge_results(data: Data, layers: list[Data], exe: str) -> None:
     accepted = [layer for layer in layers if not refused(layer)]
     for fallback in (False, True):
         for sources in (accepted, layers):
-            ids = [job for layer in sources for job in job_ids(layer, fallback=fallback)]
+            # Layers may repeat one another. IDs that the merged reply already shows are not new job IDs.
+            ids = list(dict.fromkeys(job for layer in sources for job in job_ids(layer, fallback=fallback)))
             if ids:
                 if ids != job_ids(data):
-                    data["job_ids"] = list(dict.fromkeys(ids))
+                    data["job_ids"] = ids
                 return
     if exe == "mcx-tobyflow" and any(
         data.get(k) for k in ("delivery_failed", "generated_result_count", "result_count")
     ):
         return
     outcomes = {s.outcome for layer in reports for s in states_of(layer, COMPLETED)}
-    if "failed" in outcomes and "completed" not in outcomes:
+    if "failed" in outcomes and not outcomes & {"completed", "running"}:
         raise BackendError(str(_io.compact(data)))
 
 
@@ -223,18 +232,25 @@ def _is_input(row: object) -> bool:
     )
 
 
+def _are_outputs(rows: list[Data]) -> bool:
+    """Finished children without a status or job handle are what the job made, not further jobs."""
+    return all(media(row) and not field_ids(row, HANDLES) and not row.keys() & {"status", "state"} for row in rows)
+
+
 def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
     """Prefer explicit job handles over the generic id of an input or preview."""
+    generic = next((ids for key in GENERIC if (ids := field_ids(data, (key,)))), [])
+    uploaded: list[str] = []
     for key in HANDLES:
         if ids := field_ids(data, (key,)):
             return ids
     for key in (*JOB_GROUPS, "items"):
         value = data.get(key)
-        children = [
-            row
-            for row in (value if isinstance(value, list) else [value])
-            if isinstance(row, dict) and not _is_input(row)
-        ]
+        rows = [row for row in (value if isinstance(value, list) else [value]) if isinstance(row, dict)]
+        children = [row for row in rows if not _is_input(row)]
+        uploaded += [i for row in rows if str(row.get("type", "")).lower() != "input" for i in field_ids(row, GENERIC)]
+        if generic and children and _are_outputs(children):
+            continue
         if any(job_ids(row, fallback=fallback) for row in children):
             # One explicit handle must not hide a sibling job that only has a generic id.
             return [
@@ -242,7 +258,8 @@ def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
                 for row in children
                 for job in job_ids(row, fallback=fallback or bool(row.keys() & {"status", "state"}))
             ]
-    return field_ids(data, GENERIC)[:1] if fallback else []
+    # An uploaded row is normally an input, but if nothing else has an ID it may be the paid job.
+    return (generic or uploaded) if fallback else []
 
 
 def _failed(value: object) -> bool:
@@ -276,8 +293,8 @@ def media(data: Data) -> list[str]:
     data = {key: _without_inputs(value) for key, value in data.items()}
     good = {key: _without_failed(value) for key, value in data.items()}
     if any(data.get(key) and not good[key] for key in RESULT_FIELDS):
-        # When the result itself failed, an image field shows the input.
-        good = {key: good[key] for key in OUTPUT_FIELDS if key in good}
+        # When a result failed, an image may be the input.
+        good = {key: value for key, value in good.items() if key not in INPUT_FIELDS}
     for key in RESULT_FIELDS:
         value = good.get(key)
         for item in value if isinstance(value, list) else [value]:
@@ -294,6 +311,7 @@ class Status(NamedTuple):
     body: Data
     position: int | None = None
     label: str = ""
+    envelope: tuple[Data, ...] = ()  # the rows around this one, outermost first
 
 
 def status(reply: Data, completed: frozenset[str]) -> Status:
@@ -340,9 +358,7 @@ def batch_rows(data: Data, field: str = "") -> list[Data]:
 def states_of(reply: Data, completed: frozenset[str], field: str = "") -> list[Status]:
     parent = status(reply, completed)
     rows = batch_rows(parent.body, field)
-    if not rows:
-        return [parent]
     states = [status(row, completed)._replace(position=i) for i, row in enumerate(rows, 1)]
-    if parent.outcome in ("failed", "running"):
+    if not rows or parent.outcome in ("failed", "running"):
         states.append(parent)
-    return states
+    return [s._replace(envelope=(reply, parent.body)) for s in states]
