@@ -28,6 +28,7 @@ from _common import (
     require_weights,
     run_cli,
     staged_output,
+    venv_python,
 )
 
 REPO = "vanes430/Anima-Turbo-V1.1-GGUF"
@@ -47,7 +48,7 @@ def prepare() -> None:
     require_weights(WEIGHTS, "anima-gguf")
     checkout(COMFY, "https://github.com/comfyanonymous/ComfyUI.git", COMFY_SHA)
     checkout(COMFY / "custom_nodes/ComfyUI-GGUF", "https://github.com/city96/ComfyUI-GGUF.git", GGUF_SHA)
-    python = COMFY / ".venv/bin/python"
+    python = venv_python(COMFY / ".venv")
     requirements = [
         line.strip()
         for line in (COMFY / "requirements.txt").read_text().splitlines()
@@ -193,7 +194,7 @@ def main() -> int:
         require_weights(WEIGHTS, "anima-gguf")
         subprocess.run(  # noqa: S603
             [
-                str(COMFY / ".venv/bin/python"),
+                str(venv_python(COMFY / ".venv")),
                 "main.py",
                 "--listen",
                 "127.0.0.1",

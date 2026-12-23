@@ -23,6 +23,7 @@ from _common import (
     require_weights,
     run_cli,
     staged_output,
+    venv_python,
 )
 
 REPO = "kzopp/Infinity-2B-GGUF_UNOFFICIAL"
@@ -38,7 +39,7 @@ FILES = (
 WEIGHTS = tuple(ROOT / REPO / f for f in FILES)
 UPSTREAM = ROOT / "_runtime/Infinity"
 RUNTIME = ROOT / "_runtime/Infinity-GGUF"
-PYTHON = RUNTIME / ".venv/bin/python"
+PYTHON = venv_python(RUNTIME / ".venv")
 UPSTREAM_SHA = "9f9fcd1de7ead377ddf1106db1249a35f3a59143"
 PACKAGES = (
     "torch==2.14.0",

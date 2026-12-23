@@ -268,6 +268,11 @@ def bonsai_options(cmd: argparse.ArgumentParser, models: Mapping[str, object], m
         cmd.set_defaults(image=None, strength=None)
 
 
+def venv_python(folder: Path) -> Path:
+    """Find the interpreter of a prepared environment on any system."""
+    return folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
 def install(python: Path, *packages: str) -> None:
     """Prepare a pinned Python runtime only on explicit request."""
     if not python.is_file():

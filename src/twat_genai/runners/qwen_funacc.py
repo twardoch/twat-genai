@@ -13,12 +13,12 @@ import os
 import sys
 from pathlib import Path
 
-from _common import ROOT, add_bool, install, model_status, require_weights, run_cli, staged_output
+from _common import ROOT, add_bool, install, model_status, require_weights, run_cli, staged_output, venv_python
 
 REPO = "alibaba-pai/Qwen-Image-2.1-Fun-Acc-LoRAs"
 REVISION = "f7545234760e1847cd8e89e52bd951cb0b7e327f"
 BASE = "Qwen/Qwen-Image-2.1"
-RUNTIME_PYTHON = ROOT / "_runtime/qwen21-funacc/bin/python"
+RUNTIME_PYTHON = venv_python(ROOT / "_runtime/qwen21-funacc")
 WEIGHT = "models/Qwen-Image-2.1-Fun-Acc-4Step.safetensors"
 GLUE = ("qwenimage21_pdd.py", "lora_utils_pdd.py", "models/pdd_config.json")
 BASE_WEIGHTS = (
@@ -131,7 +131,9 @@ def main() -> int:
         cmd.add_argument("--width", type=int, default=1024)
         cmd.add_argument("--height", type=int, default=1024)
         cmd.add_argument("--seed", type=int, default=42)
-        cmd.add_argument("--device", choices=("mps", "cuda", "cpu"), default="mps")
+        cmd.add_argument(
+            "--device", choices=("mps", "cuda", "cpu"), default="mps" if sys.platform == "darwin" else "cuda"
+        )
     args = parser.parse_args()
     if args.command == "models":
         model_status("funacc-4", model_files())

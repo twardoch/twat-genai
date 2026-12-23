@@ -102,3 +102,15 @@ def test_anima_when_preparing_then_keeps_pinned_templates_and_links_weights(monk
     assert any(cmd[-2:] == ["--no-deps", "comfyui-workflow-templates==0.11.70"] for cmd in commands)
     assert not any("comfyui-workflow-templates==other" in cmd for cmd in commands)
     assert (runner.COMFY / "models/vae" / runner.WEIGHTS[-1].name).samefile(runner.WEIGHTS[-1])
+
+
+@pytest.mark.parametrize(("system", "expected"), [("nt", "Scripts/python.exe"), ("posix", "bin/python")])
+def test_venv_python_when_system_differs_then_use_its_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str, expected: str
+) -> None:
+    from twat_genai.runners import _common
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_common.os, "name", system)
+        found = _common.venv_python(tmp_path)
+    assert found == tmp_path / expected
