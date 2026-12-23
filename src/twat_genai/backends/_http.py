@@ -21,6 +21,7 @@ RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 WRITE_TIMEOUT = 300.0
 READ_TIMEOUT = 60.0
 ERROR_CHARS = 500
+MAYBE_ACCEPTED = "The job may have been accepted: check your account before submitting it again"
 
 
 def new_client(timeout: float) -> httpx.Client:
@@ -76,12 +77,15 @@ def post(url: str, *, headers: Mapping[str, str], timeout: float = WRITE_TIMEOUT
         msg = f"Cannot connect to {_place(url)}; nothing was submitted"
         raise BackendError(msg) from err
     except httpx.HTTPError as err:
-        msg = (
-            f"No answer from {_place(url)} ({type(err).__name__}). The job may have been accepted: "
-            "check your account before submitting it again"
-        )
+        msg = f"No answer from {_place(url)} ({type(err).__name__}). {MAYBE_ACCEPTED}"
         raise BackendError(msg) from err
-    _check(response, url)
+    try:
+        _check(response, url)
+    except BackendError as err:
+        if response.is_server_error:
+            msg = f"{err}\n{MAYBE_ACCEPTED}"
+            raise BackendError(msg) from err
+        raise
     return response
 
 

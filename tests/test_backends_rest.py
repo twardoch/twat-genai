@@ -133,6 +133,17 @@ def test_chutes_when_raw_image_bytes_then_saved(wire, monkeypatch):
     assert result.files[0].read_bytes() == PNG
 
 
+@pytest.mark.parametrize(
+    ("content", "mime"), [(b"<html>maintenance</html>", "text/html"), (b"plain words", ""), (b"", "image/png")]
+)
+def test_chutes_when_answer_is_not_media_then_nothing_saved(wire, monkeypatch, tmp_path, content, mime):
+    monkeypatch.setenv("CHUTES_API_KEY", "c-key")
+    wire.handler = lambda request: httpx.Response(200, content=content, headers={"content-type": mime})
+    with pytest.raises(BackendError, match="Expected media"):
+        generate("t2i", "a", backend="chutes")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_chutes_when_json_url_then_downloaded(wire, monkeypatch):
     monkeypatch.setenv("CHUTES_API_KEY", "c-key")
 
@@ -183,7 +194,7 @@ def test_chutes_when_mismatched_then_backend_error(png_file, operation, count, m
 # --- all backends ---
 
 
-@pytest.mark.parametrize("backend", ["openai", "gemini", "chutes", "fal"])
+@pytest.mark.parametrize("backend", ["openai", "gemini", "chutes", "fal"])  # add yours
 def test_generate_when_dry_run_then_no_key_and_no_network(wire, tmp_path, backend):
     result = generate("t2i", "a", backend=backend, dry_run=True)
     assert result.raw["dry_run"] is True

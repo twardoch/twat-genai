@@ -28,6 +28,16 @@ def test_post_when_refused_then_sent_once(wire, status):
     assert "SECRET" not in str(caught.value)
 
 
+def test_post_when_server_error_then_outcome_is_unknown(wire):
+    wire.handler = lambda request: httpx.Response(504, text="gateway")
+    with pytest.raises(BackendError, match=r"(?s)HTTP 504: gateway.*may have been accepted"):
+        _http.post(URL, headers={}, json={})
+    wire.handler = lambda request: httpx.Response(402, text="no balance")
+    with pytest.raises(BackendError) as caught:
+        _http.post(URL, headers={}, json={})
+    assert "accepted" not in str(caught.value), "a client error is a clear refusal"
+
+
 def test_post_when_no_answer_then_outcome_is_unknown_and_sent_once(wire):
     wire.handler = fail_with(httpx.ReadTimeout("slow"))
     with pytest.raises(BackendError, match="may have been accepted") as caught:
@@ -65,6 +75,11 @@ def test_get_json_when_failing_then_attempts_are_limited(wire, handler, attempts
         _http.get_json(URL)
     assert len(wire.requests) == attempts
     assert "SECRET" not in str(caught.value)
+
+
+def test_socket_when_client_bypasses_the_fixture_then_blocked():
+    with pytest.raises(AssertionError, match="tried to connect"), httpx.Client(trust_env=False) as client:
+        client.get("http://127.0.0.1:9/")
 
 
 def test_poll_when_done_or_out_of_time():

@@ -90,12 +90,6 @@ class ChutesBackend(Backend):
         headers = {"Authorization": f"Bearer {_io.api_key('CHUTES_API_KEY', 'CHUTES_API_TOKEN')}"}
         timeout = VIDEO_TIMEOUT if request.operation.endswith("v") else IMAGE_TIMEOUT
         response = _http.post(chute.url, headers=headers, timeout=timeout, json=payload)
-        raw: dict[str, Any] = {}
-        items: list[str] | list[bytes]
-        if response.headers.get("content-type", "").startswith("application/json"):
-            raw = _http.parse_json(response)
-            items = _io.media_items(raw)
-        else:
-            items = [response.content]
+        raw, items = _io.read_answer(response)
         files, urls = _io.save_media(items, request)
         return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(raw))

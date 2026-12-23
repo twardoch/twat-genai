@@ -40,6 +40,11 @@ def _image_list(images: str | Iterable[Any] | None) -> list[str]:
     return [part.strip() for part in images.split(",") if part.strip()]
 
 
+def _boolean(value: Any) -> Any:
+    """Read ``true`` and ``false`` in any case. Fire knows only ``True`` and ``False``."""
+    return {"true": True, "false": False}.get(value.strip().lower(), value) if isinstance(value, str) else value
+
+
 @SetParseFns(operation=str, prompt=str, prompt_file=str, backend=str, model=str, output=str)
 def _generate(
     operation: Operation,
@@ -72,7 +77,7 @@ def _generate(
     """
     from twat_genai.backends._io import combine_prompt
 
-    _set_log_level("DEBUG" if verbose else "WARNING")
+    _set_log_level("DEBUG" if _boolean(verbose) else "WARNING")
     if not backend:
         names = ", ".join(entry["name"] for entry in list_backends(operation))
         msg = f"Choose a --backend for {operation}: {names}"
@@ -84,9 +89,9 @@ def _generate(
         images=_image_list(images),
         model=model,
         output=output,
-        overwrite=overwrite,
-        dry_run=dry_run,
-        **params,
+        overwrite=_boolean(overwrite),
+        dry_run=_boolean(dry_run),
+        **{name: _boolean(value) for name, value in params.items()},
     )
     _print_result(result)
 

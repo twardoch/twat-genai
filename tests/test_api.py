@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -47,14 +48,15 @@ def test_registry_when_class_is_imported_then_table_matches_it(name):
 
 def test_list_backends_when_filtered_then_only_matching():
     assert [entry["name"] for entry in list_backends()] == sorted(registry.BACKENDS)
-    assert [entry["name"] for entry in list_backends("t2v")] == ["chutes"]
-    assert list_backends("t2v")[0]["operations"] == ["t2i", "i2i", "t2v", "i2v"]
+    video = {entry["name"]: entry for entry in list_backends("t2v")}
+    assert set(video) == {name for name, spec in registry.BACKENDS.items() if "t2v" in spec.operations}
+    assert video["chutes"] == {"name": "chutes", "route": "api", "operations": ["t2i", "i2i", "t2v", "i2v"]}
     with pytest.raises(BackendError, match="Unknown operation"):
         list_backends("t2x")
 
 
 def test_get_backend_when_unknown_then_error_lists_names():
-    with pytest.raises(BackendError, match="chutes, fal, gemini, openai"):
+    with pytest.raises(BackendError, match=", ".join(sorted(registry.BACKENDS))):
         get_backend("nope")
 
 
@@ -109,4 +111,8 @@ def test_list_models_and_query(recorder):
 
 def test_package_when_imported_then_exports_exist():
     assert all(hasattr(twat_genai, name) for name in twat_genai.__all__)
-    assert twat_genai.__version__[0].isdigit()
+
+
+def test_version_when_built_then_semver_and_not_a_placeholder():
+    assert re.fullmatch(r"\d+\.\d+\.\d+([a-zA-Z0-9.+-]*)", twat_genai.__version__)
+    assert twat_genai.__version__ != "0.0.0"

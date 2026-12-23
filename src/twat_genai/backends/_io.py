@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import mimetypes
 import os
 import re
@@ -89,6 +90,19 @@ def parse_size(value: str | Sequence[int]) -> tuple[int, int]:
         msg = f"Invalid size {value!r}; use WIDTHxHEIGHT such as 1024x768, or a ratio such as 16:9"
         raise BackendError(msg)
     return width, height
+
+
+def pop_number(params: dict[str, Any], name: str, default: float) -> float:
+    """Remove a param such as ``timeout`` and return it as a finite number, zero or more."""
+    value = params.pop(name, default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = -1.0
+    if not 0 <= number < math.inf:
+        msg = f"{name} must be a number, zero or more, not {value!r}"
+        raise BackendError(msg)
+    return number
 
 
 # --- Input images ---
@@ -190,6 +204,22 @@ def _item_media(item: object) -> list[str]:
         if isinstance(encoded := item.get(key), str) and encoded:
             return [f"data:;base64,{encoded}"]
     return []
+
+
+def read_answer(response: httpx.Response) -> tuple[dict[str, Any], list[str] | list[bytes]]:
+    """Return ``(raw, items)`` for an endpoint that answers with JSON or with the media itself.
+
+    Checks the declared type, so an error page sent with status 200 is not saved as media.
+    """
+    mime = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if mime == "application/json":
+        raw = _http.parse_json(response)
+        return raw, media_items(raw)
+    data = response.content
+    if not data or not (sniff_mime(data) or mime.startswith(("image/", "video/", "audio/"))):
+        msg = f"Expected media, received {mime or 'unknown data'}: {data[: _http.ERROR_CHARS]!r}"
+        raise BackendError(msg)
+    return {}, [data]
 
 
 def compact(value: Any) -> Any:

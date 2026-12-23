@@ -16,6 +16,7 @@ import twat_genai
 from twat_genai import __main__ as cli
 from twat_genai import api
 from twat_genai.backends.base import MediaResult
+from twat_genai.backends.registry import BACKENDS
 
 
 @pytest.fixture
@@ -73,6 +74,17 @@ def test_generate_when_all_options_then_strings_stay_strings(run, calls, tmp_pat
     assert len(printed["raw"]["image"]) < 100, "base64 is shortened for the terminal"
 
 
+def test_generate_when_lowercase_booleans_then_not_truthy_strings(run, calls):
+    code, _, _ = run(
+        *("generate", "t2i", "--prompt=true", "--backend=fal", "--overwrite=false", "--dry-run=FALSE"),
+        *("--expand=false", "--wait=false", "--sync-mode=true", "--quality=high"),
+    )
+    args, kwargs = calls[0]
+    assert (code, args) == (0, ("t2i", "true")), "a prompt is never turned into a boolean"
+    assert (kwargs["overwrite"], kwargs["dry_run"], kwargs["expand"], kwargs["wait"]) == (False,) * 4
+    assert (kwargs["sync_mode"], kwargs["quality"]) == (True, "high")
+
+
 @pytest.mark.parametrize(
     ("value", "images"),
     [
@@ -99,15 +111,17 @@ def test_generate_when_help_is_last_then_nothing_runs(run, calls, flag, entry):
 def test_generate_when_backend_is_missing_or_fails_then_message_on_stderr(run):
     code, out, err = run("generate", "t2v", "--prompt=a")
     assert (code, out) == (1, "")
-    assert "Choose a --backend for t2v: chutes" in err
+    assert "Choose a --backend for t2v: " in err
     code, _, err = run("generate", "t2i", "--prompt=a", "--backend=openai")
     assert code == 1
     assert err.startswith("Error: No API key. Set OPENAI_API_KEY")
 
 
 def test_listing_verbs_print_json(run):
-    assert [entry["name"] for entry in json.loads(run("backends")[1])] == ["chutes", "fal", "gemini", "openai"]
-    assert [entry["name"] for entry in json.loads(run("backends", "t2v")[1])] == ["chutes"]
+    assert [entry["name"] for entry in json.loads(run("backends")[1])] == sorted(BACKENDS)
+    assert [entry["name"] for entry in json.loads(run("backends", "t2v")[1])] == [
+        name for name, spec in sorted(BACKENDS.items()) if "t2v" in spec.operations
+    ]
     assert json.loads(run("models", "fal")[1])[0]["id"] == "flux-lora"
     assert run("models", "nope")[0] == 1
 

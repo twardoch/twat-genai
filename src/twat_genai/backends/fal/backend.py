@@ -71,10 +71,13 @@ class FalBackend(Backend):
     def generate(self, request: MediaRequest) -> MediaResult:
         """Submit one job per prompt, wait for them and save the images."""
         params = dict(request.params)
-        wait, timeout = params.pop("wait", True), float(params.pop("timeout", DEFAULT_TIMEOUT))
+        wait, timeout = params.pop("wait", True), _io.pop_number(params, "timeout", DEFAULT_TIMEOUT)
         prompts = _prompts(request.prompt, expand=bool(params.pop("expand", False)))
         model = find_model(request.model, request.operation)
-        border = float(params.pop("border", 0)) if model.kind == "expand" else 0.0
+        border = _io.pop_number(params, "border", 0) if model.kind == "expand" else 0.0
+        if border and not wait:
+            msg = "border needs wait: the seam is repainted by a second job after the first finishes"
+            raise BackendError(msg)
         _io.check_image_count(request, model.max_images)
         lora = params.pop("lora", None)
         spelled = [apply_loras(lora, prompt) for prompt in prompts]  # may fail, so before any upload

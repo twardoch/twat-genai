@@ -1,8 +1,13 @@
 # this_file: tests/conftest.py
-"""Offline fixtures: no test can reach the network, wait, or see a real API key."""
+"""Offline fixtures: no test can open a connection, wait, or see a real API key.
+
+They cannot stop a child process: a test for a backend that runs a CLI must replace the
+function that starts it.
+"""
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Callable
 from io import BytesIO
 
@@ -42,6 +47,11 @@ class Wire:
         return [request for request in self.requests if request.method == method]
 
 
+def _refuse(self: socket.socket, address: object) -> None:
+    self.close()
+    raise AssertionError(f"Test tried to connect to {address}")
+
+
 @pytest.fixture(autouse=True)
 def wire(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Wire:
     """Isolate each test from the network, the clock, real keys and the working directory."""
@@ -49,6 +59,7 @@ def wire(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Wire:
     transport = httpx.MockTransport(recorder)
     monkeypatch.setattr(_http, "new_client", lambda timeout: httpx.Client(transport=transport, follow_redirects=True))
     monkeypatch.setattr(_http, "sleep", lambda seconds: None)
+    monkeypatch.setattr(socket.socket, "connect", _refuse)  # SDKs with their own HTTP client
     for key in KEYS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)

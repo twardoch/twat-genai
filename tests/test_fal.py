@@ -122,6 +122,13 @@ def test_t2i_when_time_runs_out_then_job_id_is_returned(queue):
     assert (result.files, result.job_id) == ((), "fal-ai/flux-lora/r1")
 
 
+@pytest.mark.parametrize("timeout", ["soon", -1, float("nan"), None, [1]])
+def test_t2i_when_timeout_is_not_a_number_then_nothing_submitted(queue, timeout):
+    with pytest.raises(BackendError, match="timeout must be a number"):
+        generate("t2i", "a", backend="fal", timeout=timeout)
+    assert queue.payloads == []
+
+
 def test_t2i_when_one_job_fails_then_the_other_is_saved_and_reported(queue, tmp_path):
     queue.states[1] = {"status": "COMPLETED", "error": "NSFW"}
     with pytest.raises(BackendError) as caught:
@@ -236,6 +243,12 @@ def test_outpaint_bria_when_seam_job_fails_then_plain_outpaint_is_kept(queue, up
     queue.refuse_after = 3
     result = generate("i2i", "sea", backend="fal", images=photo, model="outpaint-bria", size="200x100", border=10)
     assert result.urls == (f"{CDN}/3.png",)
+
+
+def test_outpaint_bria_when_border_without_waiting_then_refused(queue, uploads, photo):
+    with pytest.raises(BackendError, match="border needs wait"):
+        generate("i2i", "a", backend="fal", images=photo, model="outpaint-bria", size="200x100", border=5, wait=False)
+    assert (queue.payloads, uploads) == ([], [])
 
 
 def test_outpaint_flux_when_sized_then_canvas_and_mask_are_uploaded(queue, uploads, photo):
