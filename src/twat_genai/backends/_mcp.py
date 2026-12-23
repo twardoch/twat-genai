@@ -11,6 +11,7 @@ import subprocess
 from abc import abstractmethod
 from collections.abc import Callable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -251,7 +252,8 @@ class CLIBackend(Backend):
             for job in ids:
                 if job in answers:
                     continue
-                if (body := completed(self.lookup(job, op))) is not None:
+                reply = _http.retry_read(partial(self.lookup, job, op))
+                if (body := completed(reply)) is not None:
                     answers[job] = body
             if len(answers) != len(ids):
                 return None

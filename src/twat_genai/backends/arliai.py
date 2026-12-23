@@ -38,8 +38,8 @@ class ArliAIBackend(Backend):
         headers = self._headers()
         try:
             models = _http.model_list(f"{BASE_URL}/sdapi/v1/sd-models", headers=headers)
-        except _http.HTTPStatusError as error:
-            if error.status_code not in (400, 404, 422):
+        except BackendError as error:
+            if isinstance(error, _http.HTTPStatusError) and error.status_code in (401, 403):
                 raise
             models = _http.model_list(f"{BASE_URL}/v1/models/image-models", headers=headers)
         normalized = []

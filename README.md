@@ -76,7 +76,9 @@ Use full option names. Unknown or repeated flags stop the command before submiss
 
 Gemini's `relight` mode labels the first image as the subject and the second as the lighting reference. It defaults to Flash 3.1, `quality="4K"`, `aspect="9:16"` and `thinking="MINIMAL"`. Supply a prompt as usual. Python callers can use `RELIGHT_PROMPT` from `twat_genai.backends.gemini` for the portrait preset. OpenAI edits default to `gpt-image-1` and accept an optional `mask`.
 
-ModelsLab and Pollinations upload local reference images to their media services. Use `--dry_run` to preview without uploading. Poe's optional `enhance=true` makes a separate prompt-generation call before animating the image.
+ModelsLab and Pollinations upload local reference images to their media services. Use `--dry_run` to preview without uploading. Poe requires a non-empty motion prompt even with `enhance=true`. Image-only animation is unavailable. Enhancement calls a separate bot and can call a second bot if the first refuses or returns empty text.
+
+Quotio Grok accepts one video per request (`n=1`). Make a separate paid call for each additional video. Generation waits 2.5 seconds before the first status check. A later `query` starts immediately.
 
 A job that is still running comes back with a `job_id`. Look it up later:
 
@@ -87,6 +89,8 @@ twat-genai query quotio-grok t2v:REQUEST_ID --output clip.mp4
 ```
 
 `query BACKEND JOB_ID [--output PATH] [--overwrite]` checks once and never submits. It saves finished media under the same rules as `generate`, defaulting to the current directory. The JSON includes `files`, any public `urls` and the `job_id` of any jobs still running. A polling outage during generation also returns a resumable ID. If a lookup fails, retry `query` with that ID.
+
+After acceptance, status checks and result downloads can each fail up to five consecutive times, including HTTP 404. Pauses grow from 2 to 10 seconds. A successful read resets the count. If Grok returns an unfamiliar state, look for its name in `raw.status`.
 
 An explicit output that points to an input stops generation before submission, even with `--overwrite`. This includes the prompt file, images and local files in nested options. If a generated name would replace an input, the result gets the next free name, such as `a-cat-2.png`.
 
@@ -163,7 +167,7 @@ The LoRA library is a JSON file of `{"phrase": [{"url": "owner/model", "scale": 
 1. Subclass `Backend` from `twat_genai.backends.base`; its docstring lists the rules.
 2. Add one line to `BACKENDS` in `twat_genai/backends/registry.py`.
 3. Use `backends/_io.py` for keys, images and output files. Pass a `Path` for a local result so `save_media` can stream a copy. Strings are URLs or data URIs.
-4. Use `_http.submit_json` for paid JSON submissions. Only use `_http.get_json(method="POST", ...)` for free, read-only polls. They can run up to three times.
+4. Use `_http.submit_json` for paid JSON submissions. Use `_http.get_json(job=True, ...)` for accepted jobs. Pass `method="POST"` only for free, read-only checks. Other reads get at most three attempts.
 
 ```bash
 uvx hatch test

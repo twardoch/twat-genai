@@ -35,7 +35,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - The CLI accepts backend options in a single `--params` JSON object. Unknown flags and invalid booleans stop generation before submission. Python retains `**params`.
 - fal requires a non-empty prompt even when the endpoint ignores it, including upscalers.
 - Local results can be copied from a `Path`. Remote input and result downloads retain their size limits and time out after 60 seconds without data. SVG results keep their extension. Downloads accept both `binary/octet-stream` and `application/octet-stream`.
-- A paid job is submitted exactly once. Reads and polls are tried at most three times. If the answer to a submission is lost, the error says that the job may have been accepted.
+- A paid job is submitted exactly once. Status checks and downloads after acceptance allow five consecutive failures with increasing pauses, including HTTP 404. Other reads get at most three attempts. If the answer to a submission is lost, the error says that the job may have been accepted.
 - Existing files are never replaced without `overwrite`. An explicit output path is checked before submission; generated names move to the next free number. Downloads are written to a temporary file and renamed.
 - Errors after submission include the job ID, the saved files and the result URLs.
 - Prompt expansion (`;` and `{a,b}`) is opt-in with `expand=True`, because each expanded prompt is a paid job. Nested braces now expand correctly.
@@ -45,6 +45,12 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - `openai` reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` only. It could previously send an OpenAI key to a `CLIPROXY_API_ENDPOINT` server.
 
 ### Fixed
+
+- ModelsLab retains job IDs, status and provider messages, recognises queued and pending submissions, reports catalogue errors and uses a browser user agent for result downloads.
+- Grok waits 2.5 seconds before polling a new video, reports terminal failures and preserves unknown states. Query filenames distinguish jobs even when their IDs produce the same slug. Each video needs a separate paid call (`n=1`).
+- ArliAI tries its fallback catalogue after read errors except authentication failures. Poe requires a motion prompt and can use its second enhancer after an empty answer or HTTP 429.
+- Grok and known fal endpoints reject incompatible operations. Quotio Nano rejects unsupported options, Gemini relighting resolves `nano`, and OpenAI omits unset fields.
+- Offline verification passed 718 tests including simulated outages, delayed downloads and single-submission checks.
 
 - Authenticated reads drop caller headers on every redirect. Read-only POST polls can retry but cannot redirect. Keys of at least eight characters are redacted from errors, logs, dry runs and results. Long recovery URLs stay intact apart from the key itself. Downloads and redirects are refused when a credential, path segment or query value in the URL matches a registered key.
 - Pollinations generation uses a single GET, with no redirects or retries. The test suite blocks unmocked child processes, including Python launches, and checks core-only CLI imports in-process.

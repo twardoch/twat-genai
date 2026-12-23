@@ -22,6 +22,24 @@ from typing import Any, ClassVar, Literal
 
 Operation = Literal["t2i", "i2i", "t2v", "i2v"]
 Route = Literal["api", "plan", "local"]
+FAILED_STATES = frozenset(
+    {
+        "failed",
+        "failure",
+        "expired",
+        "cancelled",
+        "canceled",
+        "rejected",
+        "error",
+        "aborted",
+        "timeout",
+        "timed_out",
+        "timed-out",
+        "denied",
+        "blocked",
+        "terminated",
+    }
+)
 
 
 @dataclass(frozen=True)

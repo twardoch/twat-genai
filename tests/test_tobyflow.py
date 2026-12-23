@@ -259,11 +259,12 @@ def test_browser_delivery_timeout_keeps_original_job(child):
     child.side_effect = [
         reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
         reply({"job_id": "list"}),
-        subprocess.TimeoutExpired([], 120),
+        *[subprocess.TimeoutExpired([], 120) for _ in range(5)],
     ]
     token = "i2i:sample?runner_id=panel&provider=flow&size=2k"
     result = TobyFlowBackend().query(token)
     assert result.job_id == token and not result.files
+    assert child.call_count == 7
 
 
 @pytest.mark.parametrize("op", ["t2i", "i2i"])
@@ -385,3 +386,10 @@ def test_opencli_partial_result_reports_retrievable_tile(child):
         TobyFlowBackend().generate(request)
     child.assert_called_once()
     assert child.call_args.args[0][-3:] == ["--yes", "--", "sky"]
+
+
+def test_opencli_when_download_unavailable_then_retries_only_download(child):
+    child.side_effect = subprocess.TimeoutExpired([], 1)
+    token = "t2i:oc:tile?project=book&size=4k"
+    assert TobyFlowBackend().query(token).job_id == token
+    assert child.call_count == 5 and all("download" in call.args[0] for call in child.call_args_list)

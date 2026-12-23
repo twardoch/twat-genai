@@ -27,7 +27,9 @@ class QuotioNanoBackend(Backend):
         params = dict(request.params)
         if dim := params.pop("dim", None):
             params["size"] = "{}x{}".format(*_io.parse_size(dim))
-        allowed = {key: params[key] for key in ("size", "quality", "output_format") if params.get(key) is not None}
+        if unknown := params.keys() - {"size", "quality", "output_format"}:
+            msg = f"Unknown Quotio Nano option: {', '.join(sorted(unknown))}"
+            raise BackendError(msg)
         content: str | list[dict[str, Any]] = request.prompt
         if request.images:
             source = request.images[0]
@@ -39,7 +41,7 @@ class QuotioNanoBackend(Backend):
         return {
             "model": request.model or DEFAULT_MODEL,
             "messages": [{"role": "user", "content": content}],
-            **allowed,
+            **{key: value for key, value in params.items() if value is not None},
         }
 
     @staticmethod

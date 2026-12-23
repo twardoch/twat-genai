@@ -66,7 +66,8 @@ def test_poe_when_enhance_then_motion_prompt_is_used(wire, monkeypatch, png_file
     assert body(wire.sent("POST")[1])["messages"][0]["content"][0]["text"] == "A concise enhanced scene"
 
 
-def test_poe_when_primary_enhancer_is_unsupported_then_gemma_is_used(wire, monkeypatch, png_file):
+@pytest.mark.parametrize("reply", [httpx.Response(404), httpx.Response(429), chat("  ")])
+def test_poe_when_primary_enhancer_refuses_or_is_empty_then_gemma_is_used(wire, monkeypatch, png_file, reply):
     monkeypatch.setenv("POE_API_KEY", "poe-key")
 
     def handler(request):
@@ -74,7 +75,7 @@ def test_poe_when_primary_enhancer_is_unsupported_then_gemma_is_used(wire, monke
             return httpx.Response(200, content=MP4, headers={"content-type": "video/mp4"})
         model = body(request)["model"]
         if model == "DeepSeek-V4.1-FlashT":
-            return httpx.Response(404)
+            return reply
         return chat("fallback scene" if model == "Gemma-4-31B" else "https://cdn.test/video.mp4")
 
     wire.handler = handler
@@ -84,11 +85,21 @@ def test_poe_when_primary_enhancer_is_unsupported_then_gemma_is_used(wire, monke
         "Gemma-4-31B",
         "Wan-2.6-N",
     ]
+    assert body(wire.sent("POST")[-1])["messages"][0]["content"][0]["text"] == "fallback scene"
 
 
-def test_poe_when_enhancer_outcome_is_uncertain_then_no_fallback(wire, monkeypatch, png_file):
+def test_poe_when_both_enhancers_empty_then_no_video_submission(wire, monkeypatch, png_file):
     monkeypatch.setenv("POE_API_KEY", "poe-key")
-    wire.handler = lambda request: httpx.Response(503)
+    wire.handler = lambda request: chat("")
+    with pytest.raises(BackendError, match="empty enhanced prompt"):
+        generate("i2v", "initial", backend="poe", images=png_file, enhance=True)
+    assert [body(request)["model"] for request in wire.sent("POST")] == ["DeepSeek-V4.1-FlashT", "Gemma-4-31B"]
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(503), httpx.Response(200, json={"id": "still-running"})])
+def test_poe_when_enhancer_outcome_is_uncertain_then_no_fallback(wire, monkeypatch, png_file, reply):
+    monkeypatch.setenv("POE_API_KEY", "poe-key")
+    wire.handler = lambda request: reply
     with pytest.raises(BackendError, match="may have been accepted"):
         generate("i2v", "initial", backend="poe", images=png_file, enhance=True)
     assert len(wire.requests) == 1

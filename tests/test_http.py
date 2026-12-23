@@ -1,5 +1,5 @@
 # this_file: tests/test_http.py
-"""Writes are sent once; reads at most three times."""
+"""Writes are sent once. Job reads get five attempts and other reads get three."""
 
 from __future__ import annotations
 
@@ -215,7 +215,7 @@ def test_download_when_result_stalls_then_read_timeout_on_each_attempt(wire, mon
     wire.handler = lambda request: httpx.Response(200, stream=Stalled())
     with pytest.raises(BackendError, match="ReadTimeout"):
         _io.save_media([URL], MediaRequest("t2v", "cat"))
-    assert [req.extensions["timeout"]["read"] for req in wire.requests] == [_http.READ_TIMEOUT] * 3
+    assert [req.extensions["timeout"]["read"] for req in wire.requests] == [_http.READ_TIMEOUT] * 5
     assert list(tmp_path.iterdir()) == [], "a stalled result must leave no partial file"
 
 

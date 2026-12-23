@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from twat_genai.backends import _io
-from twat_genai.backends.base import BackendError
+from twat_genai.backends.base import FAILED_STATES, BackendError
 
 type Data = dict[str, Any]
 
@@ -141,7 +141,7 @@ def completed(reply: Data) -> Data | None:
             body = nested
             break
     status = str(body.get("status", body.get("state", ""))).lower()
-    if status in {"failed", "error", "cancelled", "canceled", "rejected", "failure"}:
+    if status in FAILED_STATES:
         msg = f"Generation failed: {_io.compact(reply)}"
         raise BackendError(msg)
     if (

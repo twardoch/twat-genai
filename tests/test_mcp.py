@@ -158,7 +158,7 @@ def test_lookup_when_timed_out_keeps_job(child, backend):
     child.side_effect = subprocess.TimeoutExpired([], 1)
     result = query(backend.name, token)
     assert result.job_id == token and not result.files
-    child.assert_called_once()
+    assert child.call_count == 5
 
 
 def test_failed_download_keeps_job(child, backend, wire):
@@ -180,6 +180,7 @@ def test_failed_download_keeps_job(child, backend, wire):
     with pytest.raises(BackendError, match=token) as error:
         query(backend.name, token)
     assert url in str(error.value)
+    assert len(wire.requests) == 5
     child.assert_called_once()
 
 
@@ -231,3 +232,12 @@ def test_paid_invalid_download_url_keeps_job(child):
     with pytest.raises(BackendError, match="t2i:abc"):
         generate("t2i", "sky", backend="higgsfield")
     assert child.call_count == 2
+
+
+def test_query_when_expired_then_does_not_download_preview(child, wire):
+    from twat_genai import query
+
+    child.return_value = answer({"status": "expired", "url": "https://media.test/preview"})
+    with pytest.raises(BackendError, match="expired"):
+        query("pika", "t2i:abc")
+    assert not wire.requests

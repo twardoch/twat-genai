@@ -259,6 +259,15 @@ def test_openai_when_inpainting_then_multipart_edit_and_saved_image(wire, monkey
     assert result.files[0].read_bytes() == PNG
 
 
+def test_openai_when_edit_option_is_none_then_field_omitted(wire, monkeypatch, png_file):
+    monkeypatch.setenv("OPENAI_API_KEY", "edit-key")
+    wire.handler = answer(data=[{"b64_json": B64}])
+    generate("i2i", "waves", backend="openai", images=png_file, background=None, output_compression=0)
+    (sent,) = wire.requests
+    assert b'name="background"' not in sent.content
+    assert b'name="output_compression"' in sent.content
+
+
 def test_openai_when_mask_invalid_or_edit_preview_then_no_request(wire, png_file):
     with pytest.raises(BackendError, match="mask"):
         generate("t2i", "test", backend="openai", mask=png_file, dry_run=True)
@@ -271,12 +280,13 @@ def test_openai_when_mask_invalid_or_edit_preview_then_no_request(wire, png_file
     assert not wire.requests
 
 
-def test_gemini_when_relighting_then_labelled_images_and_script_defaults(wire, monkeypatch, png_file, tmp_path):
+@pytest.mark.parametrize("model", [None, "nano"])
+def test_gemini_when_relighting_then_labelled_images_and_script_defaults(wire, monkeypatch, png_file, tmp_path, model):
     second = tmp_path / "lighting.jpg"
     second.write_bytes(b"\xff\xd8\xff\xe0")
     monkeypatch.setenv("GEMINI_API_KEY", "relight-key")
     wire.handler = gemini_answer({"inlineData": {"mimeType": "image/png", "data": B64}})
-    result = generate("i2i", "use warm light", backend="gemini", images=[png_file, second], relight=True)
+    result = generate("i2i", "use warm light", backend="gemini", images=[png_file, second], relight=True, model=model)
     (sent,) = wire.requests
     assert sent.url.path.endswith("/models/gemini-3.1-flash-image:generateContent")
     payload = body(sent)

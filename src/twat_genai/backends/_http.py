@@ -1,5 +1,5 @@
 # this_file: src/twat_genai/backends/_http.py
-"""HTTP for backends: writes are sent once, reads are tried at most three times.
+"""HTTP for backends: submit once, retry only reads.
 
 Error messages carry the host and path only, because query strings can hold secrets.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from loguru import logger
@@ -18,6 +18,7 @@ from twat_genai.backends._secrets import SECRETS, is_url, redact
 from twat_genai.backends.base import BackendError
 
 READ_ATTEMPTS = 3
+JOB_ATTEMPTS = 5
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 WRITE_TIMEOUT = 300.0
 READ_TIMEOUT = 60.0
@@ -26,11 +27,11 @@ MAYBE_ACCEPTED = "The job may have been accepted: check your account before subm
 
 
 class ReadError(BackendError):
-    """A temporary read failure that persisted through all attempts."""
+    """A temporary failure of a read-only operation."""
 
 
 class HTTPStatusError(BackendError):
-    """A non-transient client error, such as an unavailable model."""
+    """An HTTP refusal with a status code the caller can inspect."""
 
     def __init__(self, message: str, status_code: int) -> None:
         super().__init__(message)
@@ -52,19 +53,20 @@ def _place(url: str) -> str:
     return redact(f"{parsed.host}{parsed.path}")
 
 
-def _check(response: httpx.Response, url: str, *, reading: bool = False, include_body: bool = True) -> None:
+def _check(response: httpx.Response, url: str, *, retryable: bool = False, include_body: bool = True) -> None:
     if response.is_success:
         return
-    error = ReadError if reading and response.status_code in RETRY_STATUSES else BackendError
     msg = f"{_place(url)} answered HTTP {response.status_code}"
     if include_body:
         with suppress(httpx.HTTPError):
             response.read()
             detail = redact(response.text.strip())[:ERROR_CHARS]
             msg += f": {detail or response.reason_phrase}"
-    if response.is_client_error and response.status_code not in RETRY_STATUSES:
+    if retryable:
+        raise ReadError(msg)
+    if response.is_client_error:
         raise HTTPStatusError(msg, response.status_code)
-    raise error(msg)
+    raise BackendError(msg)
 
 
 def parse_json(response: httpx.Response) -> dict[str, Any]:
@@ -157,6 +159,19 @@ def _stream(
     raise BackendError(msg)
 
 
+def retry_read[T](fetch: Callable[[], T], *, attempts: int = JOB_ATTEMPTS) -> T:
+    """Give each read a fresh budget. Never wrap a submission or a whole job."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fetch()
+        except ReadError as err:
+            if attempt == attempts:
+                raise
+            logger.debug(f"Retrying read after attempt {attempt} ({type(err).__name__})")
+            sleep(min(2.0**attempt, 10.0))
+    raise AssertionError
+
+
 def read[T](
     url: str,
     use: Callable[[httpx.Response], T],
@@ -166,6 +181,7 @@ def read[T](
     method: str = "GET",
     json: Any = None,
     include_error_body: bool = True,
+    job: Literal["status", "result"] | None = None,
 ) -> T:
     """Read ``url`` and return ``use(response)``, retrying temporary failures.
 
@@ -175,24 +191,25 @@ def read[T](
     A failure inside ``use`` while reading the body restarts the request.
     """
 
-    for attempt in range(1, READ_ATTEMPTS + 1):
+    def fetch() -> T:
         try:
             with new_client(timeout) as client, _stream(client, method, url, headers, json) as response:
-                if response.status_code not in RETRY_STATUSES or attempt == READ_ATTEMPTS:
-                    _check(response, url, reading=True, include_body=include_error_body)
-                    return use(response)
-                problem = f"HTTP {response.status_code}"
+                status = response.status_code
+                retryable = status in RETRY_STATUSES or (
+                    job is not None and (status == 404 or response.is_server_error)
+                )
+                if job == "result" and response.is_client_error:
+                    retryable = True  # A CDN can refuse a result until it has propagated.
+                _check(response, url, retryable=retryable, include_body=include_error_body)
+                return use(response)
         except httpx.HTTPError as err:
-            problem = type(err).__name__
-            if attempt == READ_ATTEMPTS:
-                msg = f"Cannot read {_place(url)} after {READ_ATTEMPTS} attempts ({problem})"
-                raise ReadError(msg) from err
+            msg = f"Cannot read {_place(url)} ({type(err).__name__})"
+            raise ReadError(msg) from err
         except httpx.InvalidURL as err:
             msg = "The provider or caller supplied an invalid URL"
             raise BackendError(msg) from err
-        logger.debug(f"{method} {_place(url)}: {problem}, attempt {attempt}")
-        sleep(2.0**attempt)
-    raise AssertionError  # the last attempt always returns or raises
+
+    return retry_read(fetch, attempts=JOB_ATTEMPTS if job else READ_ATTEMPTS)
 
 
 def get_json(
@@ -202,14 +219,20 @@ def get_json(
     timeout: float = READ_TIMEOUT,
     method: str = "GET",
     json: Any = None,
+    job: bool = False,
 ) -> dict[str, Any]:
     """Read a JSON object. Non-GETs may repeat and must be free of charges and side effects."""
 
     def load(response: httpx.Response) -> dict[str, Any]:
         response.read()
-        return parse_json(response)
+        try:
+            return parse_json(response)
+        except BackendError as err:
+            if job:
+                raise ReadError(str(err)) from err
+            raise
 
-    return read(url, load, headers=headers, timeout=timeout, method=method, json=json)
+    return read(url, load, headers=headers, timeout=timeout, method=method, json=json, job="status" if job else None)
 
 
 def model_list(
@@ -229,6 +252,9 @@ def model_list(
         except ValueError:
             value = None
         if isinstance(value, dict):
+            message = value.get("message") or value.get("error")
+            if message and (value.get("status") == "error" or not isinstance(value.get("data"), list)):
+                raise BackendError(str(message))
             value = value.get("data")
         if not isinstance(value, list):
             msg = f"{response.request.url.host} did not return a model list"

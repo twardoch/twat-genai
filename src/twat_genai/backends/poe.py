@@ -67,16 +67,18 @@ class PoeBackend(Backend):
         headers = {"Authorization": f"Bearer {_io.api_key('POE_API_KEY')}"}
         if enhance:
             instruction = f"{INSTRUCTION}\nEnhance this initial scene while preserving its intent:\n{request.prompt}"
-            enhance_payload = _payload(instruction, PROMPT_BOT, attachment)
-            try:
-                prompt_raw = _http.submit_json(URL, headers=headers, timeout=timeout, json=enhance_payload)
-            except _http.HTTPStatusError as error:
-                if error.status_code not in (400, 404, 422):
+            for bot in (PROMPT_BOT, FALLBACK_PROMPT_BOT):
+                enhance_payload = _payload(instruction, bot, attachment)
+                try:
+                    prompt_raw = _http.submit_json(URL, headers=headers, timeout=timeout, json=enhance_payload)
+                except _http.HTTPStatusError as error:
+                    if bot == PROMPT_BOT and error.status_code in (400, 404, 422, 429):
+                        continue
                     raise
-                fallback = _payload(instruction, FALLBACK_PROMPT_BOT, attachment)
-                prompt_raw = _http.submit_json(URL, headers=headers, timeout=timeout, json=fallback)
-            prompt = re.sub(r"\AThinking\.\.\.\s*\n(?:>[^\n]*\n)+\s*", "", _message(prompt_raw)).strip()
-            if not prompt:
+                prompt = re.sub(r"\AThinking\.\.\.\s*\n(?:>[^\n]*\n)+\s*", "", _message(prompt_raw)).strip()
+                if prompt:
+                    break
+            else:
                 message = f"Poe returned an empty enhanced prompt: {_io.compact(prompt_raw)}"
                 raise BackendError(message)
             payload = _payload(prompt, str(payload["model"]), attachment)
@@ -100,8 +102,12 @@ def _message(raw: Mapping[str, Any]) -> str:
     try:
         content = raw["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        return ""
-    return content.strip() if isinstance(content, str) else ""
+        pass
+    else:
+        if content is None or isinstance(content, str):
+            return (content or "").strip()
+    message = f"Poe returned an unreadable chat response: {_io.compact(raw)}\n{_http.MAYBE_ACCEPTED}"
+    raise BackendError(message)
 
 
 def _video_url(text: str) -> str:

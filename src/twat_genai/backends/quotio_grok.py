@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Mapping
@@ -11,7 +12,7 @@ from typing import Any, cast
 
 from twat_genai.backends import _http, _io
 from twat_genai.backends._quotio import TIMEOUT, QuotioImagesBackend, base_url
-from twat_genai.backends.base import BackendError, MediaRequest, MediaResult, Operation
+from twat_genai.backends.base import FAILED_STATES, BackendError, MediaRequest, MediaResult, Operation
 
 POLL_TIMEOUT = 1200.0
 POLL_INTERVAL = 2.5
@@ -27,6 +28,11 @@ MODELS = (
 )
 
 
+def _model_operations(model: str) -> list[Operation]:
+    """Use the proxy's video naming convention for custom model IDs too."""
+    return ["t2v", "i2v"] if "video" in model.lower() else ["t2i", "i2i"]
+
+
 class QuotioGrokBackend(QuotioImagesBackend):
     """Generate or edit Grok images and videos through Quotio."""
 
@@ -35,6 +41,9 @@ class QuotioGrokBackend(QuotioImagesBackend):
     operations = frozenset({"t2i", "i2i", "t2v", "i2v"})
     default_model = MODELS[0]
     model_ids = MODELS
+
+    def models(self) -> list[dict[str, Any]]:
+        return [{"id": model, "operations": _model_operations(model)} for model in self.model_ids]
 
     def video_payload(self, request: MediaRequest) -> tuple[dict[str, Any], float]:
         """Build a Grok video payload and remove local polling controls."""
@@ -84,31 +93,49 @@ class QuotioGrokBackend(QuotioImagesBackend):
         QuotioGrokBackend._split_job_id(job_id)
         return job_id
 
-    def _video_status(self, job_id: str) -> tuple[dict[str, Any], list[str]] | None:
+    @staticmethod
+    def _video_status(job_id: str, raw: Mapping[str, Any]) -> str | None:
+        status = str(raw.get("status") or "").lower()
+        if status in FAILED_STATES:
+            msg = f"Quotio Grok job {job_id!r} {status}: {_io.compact(raw)}"
+            raise BackendError(msg)
+        if status != "done":
+            return None
+        video = raw.get("video")
+        url = video.get("url") if isinstance(video, Mapping) else None
+        if isinstance(url, str) and url:
+            return url
+        msg = f"Quotio Grok job {job_id!r} finished without a video URL: {_io.compact(raw)}"
+        raise BackendError(msg)
+
+    def _collect(
+        self, job_id: str, request: MediaRequest, latest: dict[str, Any], timeout: float | None = None
+    ) -> MediaResult:
         _, request_id = self._split_job_id(job_id)
         headers = {"Authorization": f"Bearer {_io.api_key('QUOTIO_API_KEY')}"}
-        raw = _http.get_json(f"{base_url()}/videos/{request_id}", headers=headers, timeout=30.0)
-        status = raw.get("status")
-        if status == "done":
-            video = raw.get("video")
-            url = video.get("url") if isinstance(video, Mapping) else None
-            if isinstance(url, str) and url:
-                return raw, [url]
-            msg = f"Quotio Grok job {job_id!r} finished without a video URL: {_io.compact(raw)}"
-            raise BackendError(msg)
-        if status == "failed":
-            msg = f"Quotio Grok job {job_id!r} failed: {raw.get('error', 'unknown error')}"
-            raise BackendError(msg)
-        return None
 
-    def _save_video(
-        self, job_id: str, request: MediaRequest, completed: tuple[dict[str, Any], list[str]]
-    ) -> MediaResult:
-        raw, items = completed
-        files, urls = _io.save_media(items, request, job_id=job_id, raw=raw)
-        return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(raw))
+        def check() -> str | None:
+            raw = _http.get_json(f"{base_url()}/videos/{request_id}", headers=headers, timeout=30.0, job=True)
+            latest.update(raw)
+            return self._video_status(job_id, raw)
+
+        with _io.recover(job_id):
+            if timeout is None:
+                url = check()
+            elif not (url := self._video_status(job_id, latest)):
+                _http.sleep(POLL_INTERVAL)
+                url = _http.poll(check, timeout=timeout - POLL_INTERVAL, interval=POLL_INTERVAL)
+        if url is None:
+            return MediaResult(
+                self.name, request.operation, job_id=_io.compact(job_id, shorten=False), raw=_io.compact(latest)
+            )
+        files, urls = _io.save_media([url], request, job_id=job_id, raw=latest)
+        return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(latest))
 
     def generate(self, request: MediaRequest) -> MediaResult:
+        if request.model and request.operation not in _model_operations(request.model):
+            msg = f"Quotio Grok model {request.model!r} does not support {request.operation}"
+            raise BackendError(msg)
         if not request.operation.endswith("v"):
             return super().generate(request)
         _io.check_image_count(request, 0 if request.operation == "t2v" else 1)
@@ -125,20 +152,16 @@ class QuotioGrokBackend(QuotioImagesBackend):
             msg = f"Quotio Grok returned an unsafe request_id: {_io.compact(raw)}\n{_http.MAYBE_ACCEPTED}"
             raise BackendError(msg) from error
         try:
-            with _io.recover(job_id):
-                completed = _http.poll(lambda: self._video_status(job_id), timeout=timeout, interval=POLL_INTERVAL)
+            return self._collect(job_id, request, raw, timeout)
         except BackendError as error:
+            if job_id in str(error):
+                raise
             msg = f"Job {job_id}: {error}"
             raise BackendError(msg) from error
-        if completed is None:
-            return MediaResult(self.name, request.operation, job_id=job_id, raw=_io.compact(raw))
-        return self._save_video(job_id, request, completed)
 
     def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:
-        operation, _ = self._split_job_id(job_id)
-        with _io.recover(job_id):
-            completed = self._video_status(job_id)
-        if completed is None:
-            return MediaResult(self.name, operation, job_id=job_id)
-        request = MediaRequest(operation, "quotio grok video", output=output, overwrite=overwrite)
-        return self._save_video(job_id, request, completed)
+        operation, request_id = self._split_job_id(job_id)
+        # Slugging folds case and punctuation and can discard long IDs entirely.
+        tag = hashlib.sha256(request_id.encode()).hexdigest()[:16]
+        request = MediaRequest(operation, f"quotio-grok-{tag}-{request_id}", output=output, overwrite=overwrite)
+        return self._collect(job_id, request, {})

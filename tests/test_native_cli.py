@@ -227,6 +227,8 @@ def test_pixverse_asset_fallback_is_staged_and_preserves_input(child):
         if "status" in args:
             return response({"data": {"asset_id": "asset", "status": "completed"}})
         assert args[:-1] == ["pixverse", "--json", "asset", "download", "asset", "--type", "image", "--dest"]
+        if child.call_count == 2:
+            raise subprocess.TimeoutExpired(args, 1)
         (Path(args[-1]) / "asset.png").write_bytes(PNG)
         return subprocess.CompletedProcess(args, 0, "", "")
 

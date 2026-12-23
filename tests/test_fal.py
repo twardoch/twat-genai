@@ -192,7 +192,7 @@ def test_t2i_when_polling_is_down_then_job_id_is_returned(queue, wire, warnings)
     wire.handler = lambda req: queue(req) if req.method == "POST" else httpx.Response(503, text="maintenance")
     result = generate("t2i", "a", backend="fal")
     assert (result.files, result.job_id) == ((), "t2i:fal-ai/flux-lora/r1")
-    assert len(wire.sent("GET")) == 3 and len(wire.sent("POST")) == 1
+    assert len(wire.sent("GET")) == 5 and len(wire.sent("POST")) == 1
     assert "503" in "".join(warnings)
 
 
@@ -200,7 +200,7 @@ def test_query_when_provider_is_down_then_backend_error(queue, wire):
     wire.handler = lambda req: httpx.Response(503, text="maintenance")
     with pytest.raises(BackendError, match="503"):
         query("fal", "fal-ai/flux-lora/r1")
-    assert len(wire.sent("GET")) == 3 and not wire.sent("POST")
+    assert len(wire.sent("GET")) == 5 and not wire.sent("POST")
 
 
 def test_t2i_when_interrupted_then_job_ids_are_logged(queue, warnings, monkeypatch):
@@ -516,3 +516,9 @@ def test_outpaint_when_interrupted_then_report_both_jobs_and_finished_urls(
     assert f"{CDN}/1.png" in message
     if stage == "download":
         assert f"{CDN}/2.png" in message
+
+
+def test_generate_when_full_known_endpoint_mismatches_then_no_submission(queue, wire):
+    with pytest.raises(BackendError, match="t2i"):
+        generate("t2i", "cat", backend="fal", model="fal-ai/flux-lora/image-to-image")
+    assert not wire.requests

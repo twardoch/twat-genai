@@ -77,13 +77,13 @@ def job_url(job_id: str) -> str:
 def fetch(job_id: str) -> dict[str, Any] | None:
     """Return a finished job's output, or None while it runs."""
     url, headers = job_url(job_id), auth_headers()
-    state = _http.get_json(f"{url}/status", headers=headers)
+    state = _http.get_json(f"{url}/status", headers=headers, job=True)
     if state.get("status") in RUNNING:
         return None
     if state.get("status") != "COMPLETED" or state.get("error"):
         msg = f"fal reports {state.get('status')}: {state.get('error') or 'no details'}"
         raise BackendError(msg)
-    return _http.get_json(url, headers=headers)
+    return _http.get_json(url, headers=headers, job=True)
 
 
 @dataclass

@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any, Never, cast
 
 from twat_genai.backends import _http, _io
-from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation
+from twat_genai.backends.base import FAILED_STATES, Backend, BackendError, MediaRequest, MediaResult, Operation
 
 BASE_URL = "https://modelslab.com/api/v6"
 MODEL_LIST_URL = "https://modelslab.com/api/v4/dreambooth/model_list"
 DEFAULT_MODEL = "nanobanana-lite-pretrained"
 DEFAULT_TIMEOUT = 300.0
+RUNNING = ("processing", "queued", "pending", "")
 MODELS = {
     "nanobanana-lite-pretrained": "NanoBanana Lite pretrained image model",
     "hidream-o1": "HiDream O1 image model",
@@ -137,25 +138,33 @@ class ModelsLabBackend(Backend):
         if request.operation == "i2i" and not _io.is_url(request.images[0]):
             payload["init_image"] = self._upload(request.images[0], key)
         raw = _http.submit_json(url, headers={}, timeout=60.0, json=payload)
-        status = str(raw.get("status") or "")
+        status = str(raw.get("status") or "").lower()
         job_id = _job_id(request.operation, raw.get("id"))
         if status == "success":
             return self._finish(request, raw, job_id=job_id)
-        if status != "processing":
+        if status in FAILED_STATES and not job_id:
             self._raise_failure(raw)
-        if job_id is None:
-            msg = "Queued ModelsLab job has no request ID"
+        if status not in RUNNING or job_id is None:
+            reason = "Queued ModelsLab job has no request ID" if status in RUNNING else "Unexpected ModelsLab status"
+            msg = f"{reason}: {_io.compact(raw)}\n{_http.MAYBE_ACCEPTED}"
             raise BackendError(msg)
-        delay = [5.0]
+
+        def delay() -> float:
+            try:
+                eta = float(raw.get("eta") or 5.0)
+            except (TypeError, ValueError):
+                return 5.0
+            return min(max(2.0, eta), 15.0)
+
         try:
             with _io.recover(job_id):
                 completed = _http.poll(
-                    lambda: self._fetch(job_id, key, delay),
+                    lambda: self._fetch(job_id, key, raw),
                     timeout=timeout,
-                    interval=lambda: delay[0],
+                    interval=delay,
                 )
         except BackendError as err:
-            message = f"{err}\nJob: {job_id}"
+            message = f"{err}\nJob: {job_id} — {_io.compact(raw)}"
             raise BackendError(message) from err
         if completed is None:
             safe_job_id = str(_io.compact(job_id, shorten=False))
@@ -170,10 +179,11 @@ class ModelsLabBackend(Backend):
         request = MediaRequest(operation, f"modelslab-{safe_request_id}", output=output, overwrite=overwrite)
         _io.prepare_output(request)
         with _io.recover(job_id):
-            raw = self._fetch(job_id, key)
+            latest: dict[str, Any] = {}
+            raw = self._fetch(job_id, key, latest)
         if raw is None:
             safe_job_id = str(_io.compact(job_id, shorten=False))
-            return MediaResult(self.name, operation, job_id=safe_job_id)
+            return MediaResult(self.name, operation, job_id=safe_job_id, raw=_io.compact(latest))
         return self._finish(request, raw, job_id=job_id)
 
     @staticmethod
@@ -191,7 +201,7 @@ class ModelsLabBackend(Backend):
         ModelsLabBackend._raise_failure(raw, fallback="ModelsLab did not return an uploaded-image URL")
 
     @staticmethod
-    def _fetch(job_id: str, key: str, delay: list[float] | None = None) -> dict[str, Any] | None:
+    def _fetch(job_id: str, key: str, latest: dict[str, Any]) -> dict[str, Any] | None:
         """Read a queued job once; processing states return None."""
         _, request_id = _split_job_id(job_id)
         raw = _http.get_json(
@@ -199,27 +209,21 @@ class ModelsLabBackend(Backend):
             headers={},
             timeout=30.0,
             method="POST",
+            job=True,
             json={"key": key, "request_id": request_id},
         )
-        status = str(raw.get("status") or "")
+        status = str(raw.get("status") or "").lower()
         if status == "success":
             return raw
-        if status in ("processing", "queued", "pending", ""):
-            if delay is not None:
-                try:
-                    eta = float(raw.get("eta") or 5.0)
-                except (TypeError, ValueError):
-                    eta = 5.0
-                delay[0] = min(max(2.0, eta), 15.0)
+        if status in RUNNING:
+            latest.update(raw)
             return None
         ModelsLabBackend._raise_failure(raw)
 
     @staticmethod
     def _raise_failure(raw: Mapping[str, Any], fallback: str | None = None) -> Never:
         """Raise the provider's useful error without exposing credentials."""
-        message = str(raw.get("message") or fallback or f"Unexpected ModelsLab status: {raw.get('status')}")
-        if raw.get("status") == "failed" and isinstance(error_log := raw.get("error_log"), Mapping):
-            message += f" ({error_log.get('error', 'unknown error')})"
+        message = f"{fallback or 'ModelsLab failure'}: {_io.compact(raw)}"
         raise BackendError(message)
 
     def _finish(self, request: MediaRequest, raw: Mapping[str, Any], job_id: str | None = None) -> MediaResult:

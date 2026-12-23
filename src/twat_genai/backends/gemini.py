@@ -21,6 +21,7 @@ MODEL_ALIASES = {
 
 
 RELIGHT_MODELS = {
+    "nano": "gemini-3.1-flash-image",
     "flash25": "gemini-2.5-flash-image",
     "pro3": "gemini-3-pro-image-preview",
     "flash31": "gemini-3.1-flash-image",

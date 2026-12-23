@@ -48,14 +48,13 @@ DEFAULTS = {"t2i": "flux-lora", "i2i": "flux-lora-i2i"}
 def find_model(name: str | None, operation: Operation) -> FalModel:
     """Resolve a short name, or pass a full endpoint ID (``owner/app…``) through."""
     name = (name or DEFAULTS[operation]).strip("/")
-    if model := MODELS.get(name):
-        if model.operation == operation:
-            return model
-    elif "/" in name:
-        for model in MODELS.values():
-            if model.endpoint == name and model.operation == operation:
-                return model
-        return FalModel(name, operation, max_images=0 if operation == "t2i" else MANY_IMAGES)
+    model = MODELS.get(name)
+    if model is None and "/" in name:
+        model = next((entry for entry in MODELS.values() if entry.endpoint == name), None)
+        if model is None:
+            return FalModel(name, operation, max_images=0 if operation == "t2i" else MANY_IMAGES)
+    if model and model.operation == operation:
+        return model
     known = ", ".join(key for key, model in MODELS.items() if model.operation == operation)
     msg = f"fal has no {operation} model {name!r}; use a full endpoint ID or one of: {known}"
     raise BackendError(msg)

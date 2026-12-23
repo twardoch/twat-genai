@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from twat_genai.backends import _http
 from twat_genai.backends._io import check_image_count
 from twat_genai.backends._mcp import CLIBackend, Data, run
 from twat_genai.backends._secrets import compact, is_url
@@ -120,6 +121,13 @@ class PixverseBackend(CLIBackend):
         assets = _find(data, {f"{kind}_id", "asset_id"}) or _find(data, {"id"})
         if not job or not assets:
             return []
-        folder = self._staging_folder()
-        run([self.exe, "--json", "asset", "download", assets[0], "--type", kind, "--dest", str(folder)], timeout=600)
+
+        def download() -> Path:
+            folder = self._staging_folder()
+            run(
+                [self.exe, "--json", "asset", "download", assets[0], "--type", kind, "--dest", str(folder)], timeout=600
+            )
+            return folder
+
+        folder = _http.retry_read(download)
         return [path for path in sorted(folder.iterdir()) if not path.is_symlink() and path.is_file()]

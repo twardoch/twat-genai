@@ -78,28 +78,38 @@ def test_arliai_when_model_omitted_then_first_checkpoint_is_used(wire, monkeypat
     assert body(wire.requests[1])["sd_model_checkpoint"] == "first"
 
 
-def test_arliai_when_primary_model_route_is_unsupported_then_fallback_is_used(wire, monkeypatch):
+@pytest.mark.parametrize("status", [404, 500, 200])
+def test_arliai_when_primary_model_list_fails_then_fallback_is_used(wire, monkeypatch, status):
     monkeypatch.setenv("ARLIAI_API_KEY", "arli-key")
 
     def handler(request):
         if request.url.path == "/sdapi/v1/sd-models":
-            return httpx.Response(404)
+            return httpx.Response(status, text="<html>Unavailable</html>")
         return httpx.Response(200, json={"data": [{"model_name": "fallback", "echo": "arli-key"}]})
 
     wire.handler = handler
     assert list_models("arliai") == [{"model_name": "fallback", "echo": "***", "id": "fallback"}]
-    assert [request.url.path for request in wire.requests] == [
-        "/sdapi/v1/sd-models",
-        "/v1/models/image-models",
+    attempts = 3 if status == 500 else 1
+    assert [request.url.path for request in wire.requests] == ["/sdapi/v1/sd-models"] * attempts + [
+        "/v1/models/image-models"
     ]
 
 
-def test_arliai_when_model_route_is_unavailable_then_no_fallback(wire, monkeypatch):
+def test_arliai_when_both_model_routes_are_unavailable_then_error(wire, monkeypatch):
     monkeypatch.setenv("ARLIAI_API_KEY", "arli-key")
     wire.handler = lambda request: httpx.Response(503)
     with pytest.raises(BackendError, match="HTTP 503"):
         list_models("arliai")
-    assert {request.url.path for request in wire.requests} == {"/sdapi/v1/sd-models"}
+    assert {request.url.path for request in wire.requests} == {"/sdapi/v1/sd-models", "/v1/models/image-models"}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_arliai_when_auth_fails_then_no_fallback(wire, monkeypatch, status):
+    monkeypatch.setenv("ARLIAI_API_KEY", "arli-key")
+    wire.handler = lambda request: httpx.Response(status)
+    with pytest.raises(BackendError, match=f"HTTP {status}"):
+        list_models("arliai")
+    assert len(wire.requests) == 1
 
 
 def test_arliai_when_dry_run_then_no_key_or_request(wire):

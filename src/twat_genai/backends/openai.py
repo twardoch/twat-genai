@@ -35,7 +35,7 @@ class OpenAIBackend(Backend):
 
     def payload(self, request: MediaRequest) -> dict[str, Any]:
         """Build the fields common to JSON and multipart requests."""
-        params = dict(request.params)
+        params = {key: value for key, value in request.params.items() if value is not None}
         if (size := params.get("size")) is not None and size != "auto":
             params["size"] = "{}x{}".format(*_io.parse_size(size))
         if params.get("output_format") == "jpg":

@@ -256,3 +256,83 @@ def test_grok_when_image_option_given_for_video_then_no_submission(wire, monkeyp
     with pytest.raises(BackendError, match="quality"):
         QuotioGrokBackend().generate(request("t2v", quality="high"))
     assert not wire.requests
+
+
+def test_grok_when_status_read_recovers_then_resets_retry_budget(wire, monkeypatch):
+    from twat_genai.backends import _http
+
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    pauses = []
+    monkeypatch.setattr(_http, "sleep", pauses.append)
+    monkeypatch.setattr(_http.time, "monotonic", lambda: sum(pauses))
+    replies = iter(
+        [
+            httpx.Response(200, json={"request_id": "job"}),
+            *[httpx.Response(404) for _ in range(4)],
+            httpx.Response(200, json={"status": "processing"}),
+            httpx.Response(200, text="gateway"),
+            httpx.Response(503),
+            httpx.Response(404),
+            httpx.Response(404),
+            httpx.Response(200, json={"status": "done", "video": {"url": "https://cdn.test/a.mp4"}}),
+            httpx.Response(404),
+            httpx.Response(200, content=MP4),
+        ]
+    )
+    wire.handler = lambda req: next(replies)
+    result = QuotioGrokBackend().generate(request("t2v"))
+    assert result.files[0].read_bytes() == MP4 and len(wire.sent("POST")) == 1
+    assert pauses == [2.5, 2, 4, 8, 10] * 2 + [2]
+
+
+def test_grok_when_status_stays_missing_then_returns_id(wire, monkeypatch, warnings):
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    wire.handler = lambda req: (
+        httpx.Response(200, json={"request_id": "job"}) if req.method == "POST" else httpx.Response(404)
+    )
+    result = QuotioGrokBackend().generate(request("t2v"))
+    assert result.job_id == "t2v:job" and "404" in "".join(warnings)
+    assert len(wire.sent("POST")) == 1 and len(wire.sent("GET")) == 5
+
+
+@pytest.mark.parametrize("state", ["expired", "cancelled", "canceled", "rejected", "error", "aborted", "timed_out"])
+def test_grok_query_when_final_failure_then_identifies_state(wire, monkeypatch, state):
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    wire.handler = lambda req: httpx.Response(200, json={"status": state, "message": "reason"})
+    with pytest.raises(BackendError, match=f"job-9.*{state}.*reason"):
+        QuotioGrokBackend().query("t2v:job-9")
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("submit", [False, True])
+def test_grok_when_unknown_status_then_returns_latest_state(wire, monkeypatch, submit):
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    wire.handler = lambda req: httpx.Response(
+        200, json={"request_id": "job"} if req.method == "POST" else {"status": "on_hold"}
+    )
+    backend = QuotioGrokBackend()
+    result = backend.generate(request("t2v", timeout=0)) if submit else backend.query("t2v:job")
+    assert result.job_id == "t2v:job" and result.raw["status"] == "on_hold"
+
+
+def test_grok_query_when_different_jobs_then_distinct_default_files(wire, monkeypatch):
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    wire.handler = lambda req: (
+        httpx.Response(200, content=MP4)
+        if req.url.host == "cdn.test"
+        else httpx.Response(200, json={"status": "done", "video": {"url": "https://cdn.test/a.mp4"}})
+    )
+    jobs = ("abc", "xyz", "a_b", "a-b", "a" * 70 + "1", "a" * 70 + "2")
+    files = [QuotioGrokBackend().query(f"t2v:{job}", overwrite=True).files[0] for job in jobs]
+    assert "abc" in files[0].name and "xyz" in files[1].name
+    assert len(set(files)) == len(jobs)
+
+
+def test_grok_when_submission_already_rejected_then_no_poll(wire, monkeypatch):
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+    wire.handler = lambda req: httpx.Response(
+        200, json={"request_id": "job", "status": "rejected", "message": "moderation"}
+    )
+    with pytest.raises(BackendError, match=r"job.*rejected.*moderation"):
+        QuotioGrokBackend().generate(request("t2v"))
+    assert len(wire.requests) == 1

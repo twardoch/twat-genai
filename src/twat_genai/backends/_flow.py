@@ -4,7 +4,7 @@
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from twat_genai.backends import _io
+from twat_genai.backends import _http, _io
 from twat_genai.backends._mcp import Data, run
 from twat_genai.backends.base import BackendError, MediaRequest
 
@@ -77,7 +77,7 @@ def download(tile: str, size: str, project: str | None, folder: Path) -> Path:
     args = ["opencli", "vexy-flow", "download", "-f", "json", tile, "--size", size]
     if project:
         args.extend(["--project", project])
-    rows = run([*args, "--out", str(folder)], timeout=1800)["items"]
+    rows = _http.retry_read(lambda: run([*args, "--out", str(folder)], timeout=1800))["items"]
     path = (folder / Path(rows[0]["path"])).resolve()
     if not path.is_relative_to(folder.resolve()) or not path.is_file():
         msg = "OpenCLI did not save the requested tile in its output folder"

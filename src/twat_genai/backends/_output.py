@@ -26,6 +26,10 @@ from twat_genai.backends.base import BackendError, MediaRequest
 
 CLI_PROMPT_FILE: ContextVar[str | None] = ContextVar("cli_prompt_file", default=None)
 MAX_OUTPUT_BYTES = 4 * 1024**3
+# Use the ModelsLab script's browser user agent for result downloads.
+RESULT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
 SLUG_WORDS = 6
 SLUG_CHARS = 64
 SUFFIXES = {
@@ -152,7 +156,9 @@ def _publish(partial: Path, target: Path, *, overwrite: bool) -> Path:
     return target
 
 
-def download(url: str, stream: BinaryIO, *, limit: int, timeout: float = _http.READ_TIMEOUT) -> str:
+def download(
+    url: str, stream: BinaryIO, *, limit: int, timeout: float = _http.READ_TIMEOUT, result: bool = False
+) -> str:
     """Bound advertised and decoded bytes. HTTPX applies the timeout to each network read."""
 
     def save(response: httpx.Response) -> str:
@@ -175,7 +181,14 @@ def download(url: str, stream: BinaryIO, *, limit: int, timeout: float = _http.R
             stream.write(chunk)
         return str(response.headers.get("content-type", "")).split(";")[0].strip().lower()
 
-    return _http.read(url, save, timeout=timeout, include_error_body=False)
+    return _http.read(
+        url,
+        save,
+        headers=RESULT_HEADERS if result else None,
+        timeout=timeout,
+        include_error_body=False,
+        job="result" if result else None,
+    )
 
 
 def _write_item(item: str | bytes | Path, stream: BinaryIO) -> str:
@@ -199,7 +212,7 @@ def _write_item(item: str | bytes | Path, stream: BinaryIO) -> str:
     if not is_url(item):
         msg = "Expected a media URL, data URI, bytes or a local Path"
         raise BackendError(msg)
-    return download(item, stream, limit=MAX_OUTPUT_BYTES)
+    return download(item, stream, limit=MAX_OUTPUT_BYTES, result=True)
 
 
 def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count: int, *, verify_video: bool) -> Path:
@@ -290,6 +303,8 @@ def save_media(
             except (BackendError, OSError) as err:
                 facts = [f"Generation finished, but output {index} was not saved: {err}"]
                 facts += [f"Job: {job_id}"] if job_id else []
+                if raw and raw.get("status"):
+                    facts.append(f"Provider: {compact(raw['status'])} {compact(raw.get('message', ''))}".rstrip())
                 facts += [f"Saved: {', '.join(map(str, files))}"] if files else []
                 facts += [f"URLs: {' '.join(urls)}"] if urls else []
                 raise BackendError("\n".join(facts)) from err

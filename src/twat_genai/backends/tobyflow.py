@@ -16,7 +16,7 @@ from slugify import slugify
 
 from twat_genai.backends import _flow, _http, _io
 from twat_genai.backends._mcp import CLIBackend, Data, run
-from twat_genai.backends.base import BackendError, MediaRequest, Operation
+from twat_genai.backends.base import FAILED_STATES, BackendError, MediaRequest, Operation
 
 EXE = "mcx-tobyflow"
 TILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
@@ -82,9 +82,9 @@ def _browser(tool: str, **params: object) -> Data:
     job_id = _call(tool, **params)["job_id"]
 
     def check() -> Data | None:
-        data = _call("get-job", job_id=job_id)
-        if data.get("status") in ("failed", "cancelled"):
-            msg = f"TobyFlow {tool} job {job_id} failed"
+        data = _http.retry_read(lambda: _call("get-job", job_id=job_id))
+        if data.get("status") in FAILED_STATES:
+            msg = f"TobyFlow {tool} job {job_id} failed: {_io.compact(data)}"
             raise BackendError(msg)
         return data if data.get("status") == "completed" else None
 

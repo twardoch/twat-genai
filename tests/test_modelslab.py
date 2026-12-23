@@ -330,3 +330,90 @@ def test_generate_when_immediate_success_interrupted_then_report_job_and_url(wir
         ModelsLabBackend().generate(MediaRequest("t2i", "a cat"))
     message = "".join(warnings)
     assert "t2i:123" in message and url in message
+
+
+def test_generate_when_cdn_is_late_then_retries_and_drops_headers_on_redirect(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    replies = iter(
+        [
+            httpx.Response(200, json={"status": "success", "output": f"{CDN}/a.png"}),
+            httpx.Response(404),
+            httpx.Response(403),
+            httpx.Response(302, headers={"location": "https://other.example/a.png"}),
+            httpx.Response(200, content=PNG),
+        ]
+    )
+    wire.handler = lambda req: next(replies)
+    result = ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+    assert result.files[0].read_bytes() == PNG
+    assert len(wire.sent("POST")) == 1
+    agents = [req.headers["user-agent"] for req in wire.sent("GET")]
+    assert all("Chrome/120.0.0.0" in ua for ua in agents[:3])
+    assert "Chrome" not in agents[3]
+
+
+@pytest.mark.parametrize("status", ["queued", "pending", "processing"])
+def test_generate_when_accepted_then_retries_only_fetch(wire, monkeypatch, status):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    replies = iter(
+        [
+            httpx.Response(200, json={"status": status, "id": 99, "message": "started"}),
+            httpx.Response(404),
+            httpx.Response(200, json={"status": "processing"}),
+        ]
+    )
+    wire.handler = lambda req: next(replies)
+    result = ModelsLabBackend().generate(MediaRequest("t2i", "cat", params={"timeout": 0}))
+    assert result.job_id == "t2i:99" and result.raw["message"] == "started"
+    assert [r.url.path.split("/")[-1] for r in wire.requests] == ["text2img", "fetch", "fetch"]
+
+
+@pytest.mark.parametrize("answer", [{"status": "processing"}, {"status": "unusual", "id": 99}])
+def test_generate_when_submission_unclear_then_preserves_evidence(wire, monkeypatch, answer):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "private-modelslab-key")
+    wire.handler = lambda req: httpx.Response(200, json={**answer, "message": "started private-modelslab-key"})
+    with pytest.raises(BackendError) as caught:
+        ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+    message = str(caught.value)
+    assert _http.MAYBE_ACCEPTED in message and "started ***" in message
+    assert all(str(value) in message for value in answer.values())
+    assert len(wire.requests) == 1
+
+
+def test_models_when_error_in_success_response_then_shows_message(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    wire.handler = lambda req: httpx.Response(200, json={"status": "error", "message": "limit reached"})
+    with pytest.raises(BackendError, match="limit reached"):
+        ModelsLabBackend().models()
+
+
+def test_generate_when_failed_with_id_then_reports_job_and_provider(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    wire.handler = lambda req: httpx.Response(200, json={"status": "failed", "id": 43, "message": "worker lost"})
+    with pytest.raises(BackendError) as caught:
+        ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+    assert all(part in str(caught.value) for part in ("43", "failed", "worker lost"))
+
+
+def test_generate_when_finished_but_download_fails_then_includes_provider(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    answer = {"status": "success", "id": 43, "message": "stored", "output": f"{CDN}/a.png"}
+    wire.handler = lambda req: httpx.Response(200, json=answer) if req.method == "POST" else httpx.Response(404)
+    with pytest.raises(BackendError) as caught:
+        ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+    assert all(part in str(caught.value) for part in ("t2i:43", "success", "stored", "a.png"))
+
+
+def test_query_when_queued_then_preserves_provider_status_and_message(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    wire.handler = lambda req: httpx.Response(200, json={"status": "queued", "message": "waiting for worker"})
+    result = ModelsLabBackend().query("t2i:42")
+    assert result.job_id == "t2i:42" and result.raw == {"status": "queued", "message": "waiting for worker"}
+
+
+def test_generate_when_status_updates_then_keeps_latest_message_and_id(wire, monkeypatch):
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    replies = iter([{"id": 42, "status": "queued"}, {"status": "pending", "message": "new reason", "eta": 42}])
+    wire.handler = lambda req: httpx.Response(200, json=next(replies))
+    result = ModelsLabBackend().generate(MediaRequest("t2i", "cat", params={"timeout": 0}))
+    assert result.raw == {"id": 42, "status": "pending", "message": "new reason", "eta": 42}
