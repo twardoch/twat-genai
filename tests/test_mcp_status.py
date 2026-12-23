@@ -81,6 +81,25 @@ def test_query_when_no_status_then_retry_and_report_unreadable(child: Mock, wire
     assert not wire.requests and child.call_count == _http.JOB_ATTEMPTS
 
 
+@pytest.mark.parametrize(
+    ("backend", "answer"),
+    [
+        ("higgsfield", {"structuredContent": {"success": False, "message": "insufficient credits"}}),
+        ("higgsfield", {"structuredContent": {"ok": False, "message": "insufficient credits"}}),
+        ("higgsfield", {"content": [{"type": "text", "text": '{"ok":false,"message":"insufficient credits"}'}]}),
+        ("kling", {"ok": True, "body": {"success": False, "reason": "insufficient credits"}}),
+    ],
+)
+def test_query_when_structured_refusal_then_report_reason_once(
+    child: Mock, backend: str, answer: dict, wire: Wire
+) -> None:
+    child.return_value = reply(answer)
+    with pytest.raises(BackendError, match="insufficient credits"):
+        query(backend, "t2i:one")
+    child.assert_called_once()
+    assert not wire.requests
+
+
 def test_query_when_one_failed_read_then_recovers(child: Mock, wire: Wire) -> None:
     child.side_effect = [reply({}, 1), reply({"url": PREVIEW}), reply({"status": "SUCCEEDED", "url": URL})]
     assert query("runway", "t2i:42").urls == (URL,)
@@ -266,6 +285,40 @@ def test_magnific_query_error_with_completed_rows(child: Mock, wire: Wire) -> No
     with pytest.raises(BackendError, match="partial failure"):
         query("magnific", "t2i:a,b", output="result.png")
     assert Path("result.png").read_bytes() == PNG and len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_cli_when_batch_reports_failure_then_save_completed_and_exit(
+    child: Mock, wrapped: bool, wire: Wire, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from twat_genai.__main__ import main
+
+    rows = [{"status": "failed", "reason": "policy"}, {"status": "completed", "url": URL}]
+    batch = {"allTerminal": True, "results": rows}
+    payload = (
+        {"ok": False, "message": "one failure", "structuredContent": batch} if wrapped else {"success": False, **batch}
+    )
+    child.return_value = reply(payload)
+    monkeypatch.setattr(sys, "argv", ["twat-genai", "query", "magnific", "t2i:one,two", "--output", "result.png"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
+    message = capsys.readouterr().err
+    assert "policy" in message and "result.png" in message
+    if wrapped:
+        assert "one failure" in message
+    child.assert_called_once()
+
+
+def test_query_when_only_batch_reports_failure_then_still_report_it(child: Mock) -> None:
+    batch = {"ok": False, "message": "partial failure", "results": [{"status": "completed", "url": URL}]}
+    child.return_value = reply({"structuredContent": batch})
+    with pytest.raises(BackendError, match="partial failure"):
+        query("magnific", "t2i:one", output="result.png")
+    assert Path("result.png").read_bytes() == PNG
 
 
 def test_pollo_when_unreadable_sibling_does_not_hide_explicit_failure(child: Mock) -> None:

@@ -35,13 +35,25 @@ def decode(text: str, executable: str) -> Data:
         return {"items": envelope}
     if not isinstance(envelope, dict):
         raise ValueError
-    if envelope.get("ok") is False or envelope.get("success") is False:
+    result = _unwrap(envelope, executable)
+    refused = any(part.get("ok") is False or part.get("success") is False for part in (result, envelope))
+    if not refused and executable == "mcx-tobyflow" and result.get("status") in TOBY_TERMINAL:
+        return result
+    error = result.get("error") or envelope.get("error") or envelope.get("isError")
+    if refused or error or SIGNED_OUT.search(str(result.get("message", ""))):
+        if batch_field(result):
+            reason = error or result.get("message") or envelope.get("message") or envelope.get("reason") or True
+            return {**result, "error": reason}
         raise BackendError(text)
+    if executable == "kling" and (envelope.get("ok") is not True or not isinstance(envelope.get("body"), dict)):
+        raise ValueError
+    return result
+
+
+def _unwrap(envelope: Data, executable: str) -> Data:
     if executable == "kling":
-        if envelope.get("ok") is not True or not isinstance(envelope.get("body"), dict):
-            raise ValueError
-        body: Data = envelope["body"]
-        return body
+        body = envelope.get("body")
+        return body if isinstance(body, dict) else envelope
     data = envelope.get("structuredContent") or {}
     if not isinstance(data, dict):
         raise ValueError
@@ -64,7 +76,7 @@ def decode(text: str, executable: str) -> Data:
             block = json.loads(value)
         except ValueError:
             if SIGNED_OUT.search(value):
-                raise BackendError(text) from None
+                raise BackendError(value) from None
             continue
         if isinstance(block, dict):
             data.update(block)
@@ -74,17 +86,7 @@ def decode(text: str, executable: str) -> Data:
         data["job_ids"] = ids
     if texts and envelope.get("structuredContent"):
         data.setdefault("content", texts)
-    result = data or envelope
-    if executable == "mcx-tobyflow" and result.get("status") in TOBY_TERMINAL:
-        return result
-    if SIGNED_OUT.search(str(result.get("message", ""))):
-        raise BackendError(text)
-    error = result.get("error") or envelope.get("error") or envelope.get("isError")
-    if error:
-        if batch_field(result):
-            return {**result, "error": error}
-        raise BackendError(text)
-    return result
+    return data or envelope
 
 
 def job_ids(data: Data) -> list[str]:

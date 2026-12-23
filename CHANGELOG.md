@@ -46,6 +46,9 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
+- Account commands read their stdin payload from a temporary file. On Python 3.12, a slow-starting client now receives the full image request even after a two-second shutdown check.
+- Account backends check `success: false` and `ok: false` after unpacking the provider reply. A refusal reports the reason immediately. A partial batch saves completed items before reporting failures and exiting with status 1.
+
 - Polling now shares one deadline across waits, retries, connections, response bodies and account commands. A timeout returns the job ID for later collection. Grok's initial wait counts towards the timeout.
 - HTTP retries skip intermediate error bodies. Final diagnostics use at most 4 KiB within the remaining time and omit compressed streams.
 - ModelsLab keeps the last reported message and ETA through successful fetches and save errors. Oversized ETAs use the default polling interval.

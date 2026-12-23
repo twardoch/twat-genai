@@ -3,6 +3,9 @@
 
 import subprocess
 import time
+from contextlib import ExitStack
+from tempfile import TemporaryFile
+from typing import BinaryIO
 
 from twat_genai.backends._mcp_results import decode
 from twat_genai.backends.base import BackendError
@@ -17,20 +20,24 @@ def execute(
     timeout: float,
     input: bytes | None,  # noqa: A002
 ) -> subprocess.CompletedProcess[bytes]:
-    payload = input
-    stdin = subprocess.PIPE if payload is not None else subprocess.DEVNULL
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(  # noqa: S603
-        args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
-    ) as process:
+    with ExitStack() as stack:
+        stdin: BinaryIO | int = subprocess.DEVNULL
+        if input is not None:
+            # Python 3.12 cannot resume a partial stdin pipe write after a communicate timeout.
+            stdin = stack.enter_context(TemporaryFile())
+            stdin.write(input)
+            stdin.seek(0)
+        process = stack.enter_context(
+            subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)  # noqa: S603
+        )
         answer = None
         try:
             while True:
                 try:
-                    out, err = process.communicate(payload, timeout=min(GRACE_SECONDS, deadline - time.monotonic()))
+                    out, err = process.communicate(timeout=min(GRACE_SECONDS, deadline - time.monotonic()))
                     return subprocess.CompletedProcess(args, process.returncode, out, err)
                 except subprocess.TimeoutExpired as exc:
-                    payload = None  # communicate resumes the original write and accumulates both streams.
                     if answer is not None:
                         raise answer from None
                     if time.monotonic() >= deadline:
