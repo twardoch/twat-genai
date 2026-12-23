@@ -27,7 +27,12 @@ def redact(text: str) -> str:
     """Replace longer keys first in case one is a prefix of another."""
     for secret in sorted(SECRETS, key=len, reverse=True):
         text = text.replace(secret, "***")
-    return PRIVATE_JSON.sub(r'\1"***"', text)
+    return text
+
+
+def redact_reply(text: str) -> str:
+    """Hide credentials in a whole provider reply before it becomes an error message."""
+    return PRIVATE_JSON.sub(r'\1"***"', redact(text))
 
 
 def compact(value: Any, *, shorten: bool = True) -> Any:

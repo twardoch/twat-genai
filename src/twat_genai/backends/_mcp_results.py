@@ -3,7 +3,7 @@
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, Literal, NamedTuple
 
 from twat_genai.backends import _io
@@ -17,9 +17,8 @@ SIGNED_OUT = re.compile(
     re.I,
 )
 REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insufficient credits)\b", re.I)
-# File names and links are not verdicts, and neither is text the caller wrote.
-NAME = re.compile(r"\S+\.\w{2,5}|https?://\S+", re.I)
-DESCRIPTIVE = re.compile(r"[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tags?)", re.I)
+# Text the caller wrote is not a verdict.
+DESCRIPTIVE = re.compile(r"(?!error)[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
 COMPLETED = frozenset({"done", "completed", "succeed", "succeeded", "success", "partial_completed"})
 BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs", "items", "jobs", "creations")
@@ -59,6 +58,14 @@ def selected(row: Data) -> Data:
     return row
 
 
+def _verdict(text: str, find: Callable[[str], object]) -> bool:
+    """A single word is a verdict only on its own: file names, links and IDs may contain "error"."""
+    text = text.strip()
+    if " " not in text:
+        text, find = text.strip(".!:"), REFUSAL.fullmatch
+    return bool(SIGNED_OUT.search(text) or find(text))
+
+
 def _check(value: object, key: str = "") -> None:
     """Before spending, inspect every branch, including JSON inside text blocks."""
     if key == "text":
@@ -75,16 +82,12 @@ def _check(value: object, key: str = "") -> None:
         if value.get("type") == "text" and "text" not in value:
             raise BackendError(str(value))
         for field, item in selected(value).items():
-            if not (isinstance(item, (str, list)) and DESCRIPTIVE.fullmatch(field)):
+            if not (isinstance(item, str) and DESCRIPTIVE.fullmatch(field)):
                 _check(item, field)
     elif isinstance(value, list):
         for item in value:
             _check(item)
-    elif (
-        isinstance(value, str)
-        and not NAME.fullmatch(value.strip())
-        and (SIGNED_OUT.search(value) or REFUSAL.search(value))
-    ):
+    elif isinstance(value, str) and _verdict(value, REFUSAL.search):
         raise BackendError(value)
 
 
@@ -118,7 +121,7 @@ def _layers(envelope: Data, exe: str) -> Iterator[Data]:
         except ValueError:
             if exe == "mcx-higgsfield" and (ids := re.findall(r"(?m)^- ([0-9a-fA-F-]{36})\b", text)):
                 yield {"job_ids": ids}
-            elif not NAME.fullmatch(text.strip()) and (SIGNED_OUT.search(text) or REFUSAL.match(text.lstrip())):
+            elif _verdict(text, REFUSAL.match):
                 yield {"error": text}
             else:
                 yield {"content": [text]}
@@ -192,7 +195,8 @@ def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
         children = [row for row in (value if isinstance(value, list) else [value]) if isinstance(row, dict)]
         if any(job_ids(row, fallback=fallback) for row in children):
             # One explicit handle must not hide a sibling job that only has a generic id.
-            return [job for row in children for job in job_ids(row, fallback=fallback or "status" in row)]
+            named = key in ("jobs", "tasks", "generations", "creations")
+            return [job for row in children for job in job_ids(row, fallback=fallback or (named and "status" in row))]
     if fallback:
         for key in ("image_id", "id"):
             value = data.get(key)
@@ -201,23 +205,27 @@ def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
     return []
 
 
+def _without_failed(value: object) -> object:
+    if isinstance(value, list):
+        return [item for item in value if not (isinstance(item, dict) and refused(item))]
+    return None if isinstance(value, dict) and refused(value) else value
+
+
 def media(data: Data) -> list[str]:
     """Only walk result containers. Inputs and previews may also contain URLs."""
     if isinstance(data.get("rawUrl"), str) and _io.is_url(data["rawUrl"]):
         return [data["rawUrl"]]
     result = []
-    failed = False
+    data = {key: _without_failed(value) for key, value in data.items()}
     fields = ("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl")
     for key in (*BATCH_FIELDS, *fields):
         value = data.get(key)
         for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, dict) and refused(item):
-                failed = True
-            elif isinstance(item, dict):
+            if isinstance(item, dict):
                 result.extend(media(item))
             elif isinstance(item, str) and _io.is_url(item):
                 result.append(item)
-    return list(dict.fromkeys(result if result or failed else _io.media_items(data)))
+    return list(dict.fromkeys(result or _io.media_items(data)))
 
 
 class Status(NamedTuple):

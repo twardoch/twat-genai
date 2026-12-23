@@ -22,7 +22,7 @@ from twat_genai.backends._mcp_jobs import collect
 from twat_genai.backends._mcp_process import execute as _execute
 from twat_genai.backends._mcp_results import SIGNED_OUT, Kind, decode, job_ids, media, refused, selected
 from twat_genai.backends._mcp_results import Data as Data  # noqa: PLC0414 - exported for adapters
-from twat_genai.backends._secrets import compact, redact
+from twat_genai.backends._secrets import compact, redact, redact_reply
 from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation, Route
 
 
@@ -88,7 +88,7 @@ def run(args: list[str], *, kind: Kind, timeout: float = 120, paid: bool = False
         error_type = BackendError
     except (ValueError, TypeError, KeyError, AttributeError):
         problem = problem or "returned an error or invalid JSON"
-    detail = redact(f"{out}\n{err}".strip())
+    detail = redact_reply(f"{out}\n{err}".strip())
     if SIGNED_OUT.search(detail):
         error_type = BackendError
     message = f"{exe} {problem}: {detail}"

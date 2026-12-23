@@ -59,7 +59,7 @@ def service(
         else:
             args = _mcp.checked(exe, _mcp.schema(exe, tool, exact=True), values)
             result = _mcp.run(args, kind="result", timeout=timeout, paid=True)
-            failed = "command_error" in result or any(
+            failed = bool(result.get("command_error")) or any(
                 state.outcome == "failed" for state in states_of(result, COMPLETED)
             )
     else:
