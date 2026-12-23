@@ -113,11 +113,17 @@ def test_poll_when_body_blocks_after_headers_then_caller_returns_before_release(
             assert release.wait(1), "poll waited for a stalled body"
             yield b"}"
 
-    reply = httpx.Response(200, stream=Blocked())
-    wire.handler = lambda req: reply
+    replies: list[httpx.Response] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        # A coarse clock can leave time for one more try, which needs its own unread body.
+        replies.append(httpx.Response(200, stream=Blocked()))
+        return replies[-1]
+
+    wire.handler = handler
     try:
         assert _http.poll(lambda: _http.get_json(URL), timeout=0.1) is None
-        assert reply.is_closed
+        assert replies and all(reply.is_closed for reply in replies)
     finally:
         release.set()
 
