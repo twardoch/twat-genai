@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-23
+
 ### Fixed
 
 - Every job in an account batch now ends as exactly one of saved, failed or pending. One matching step compares provider IDs without local markers such as Kling's `clean:` or TobyFlow's `?runner_id=`, so a finished job is no longer reported as pending too.
