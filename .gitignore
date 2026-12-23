@@ -315,3 +315,16 @@ Thumbs.db
 __version__.py
 _private
 dist/
+
+# Agent and editor debris
+.cursor*
+.omc/
+.sisyphus/
+.codegraph/
+CLEANUP.txt
+REPO_CONTENT.txt
+llms.txt
+CLAUDE.md
+GEMINI.md
+LLXPRT.md
+QWEN.md

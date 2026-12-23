@@ -9,6 +9,45 @@ All notable changes to the twat-genai project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0]
+
+One interface now covers every backend. The Python API, the CLI verbs and the package layout are new, and nothing from 2.x is kept for compatibility.
+
+### Added
+
+- `generate()`, `list_models()`, `query()`, `list_backends()` and `get_backend()`, with `MediaRequest`, `MediaResult` and `BackendError`. Importing the package loads no backend and no provider SDK.
+- CLI verbs `generate OPERATION`, `backends`, `models BACKEND`, `query BACKEND JOB_ID` and `version`, each also a `twat-genai-VERB` script. Results are printed as JSON.
+- `dry_run` for every backend: validates and shows the payload without a key, an upload or a submission.
+- `gemini` supports text to image as well as editing. `chutes` reaches HiDream text to image.
+- fal: any full endpoint ID works as `model`; `wait=False` returns a job ID for `query`.
+
+### Changed
+
+- A paid job is submitted exactly once. Reads and polls are tried at most three times. If the answer to a submission is lost, the error says that the job may have been accepted.
+- Existing files are never replaced without `overwrite`. An explicit output path is checked before submission; generated names move to the next free number. Downloads are written to a temporary file and renamed.
+- Errors after submission include the job ID, the saved files and the result URLs.
+- Prompt expansion (`;` and `{a,b}`) is opt-in with `expand=True`, because each expanded prompt is a paid job. Nested braces now expand correctly.
+- Size, guidance, steps, strength, Gemini aspect ratio and Gemini thinking level are sent only when given; otherwise the provider's default applies. Before, Gemini always produced 9:16 at 4K.
+- The seam repaint after a Bria outpaint is opt-in with `border`, because it is a second paid job.
+- Python 3.12 or newer is required. `fal-client`, Pillow and `twat-os` moved to the `fal` extra.
+- `openai` reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` only. It could previously send an OpenAI key to a `CLIPROXY_API_ENDPOINT` server.
+
+### Fixed
+
+- Results that arrived as base64 (OpenAI), `inlineData` (Gemini) or raw bytes (Chutes) were discarded after being paid for.
+- fal image sizes were sent in fields that the FLUX endpoints do not have, and were ignored.
+- fal submissions no longer go through the SDK, which repeats a failed POST up to ten times.
+- The Gemini key is sent as a header instead of in the URL, where error messages could show it.
+- LoRA URLs with a scale (`https://…:0.8`) were cut at the first colon, and trigger phrases were repeated once per LoRA file.
+
+### Removed
+
+- The verbs `image`, `video`, `list-providers` and `list-models`, the `TwatGenAiCLI` class, the `engines` and `core` packages, `ProviderName`, the per-medium request classes, the provider client classes and the unused Midjourney prompt parser.
+- fal models `canny`, `drct` and `ccsr`, whose endpoints fal no longer publishes. The Recraft upscalers moved to fal's current endpoints.
+- `*_metadata.json` files next to fal images; the same facts are in `MediaResult.raw`.
+- Implicit `.env` loading. Export the keys, or run `uv run --env-file .env twat-genai …`.
+- Dependencies `twat`, `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
+
 ## [Unreleased]
 
 ### Added

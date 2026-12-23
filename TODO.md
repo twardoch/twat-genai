@@ -1,28 +1,9 @@
-- [ ] **Project Setup & Initial Cleanup:**
-  - [x] Verify `npc-engine` installation or proceed with manual analysis (Proceeding manually)
-  - [x] Create `PLAN.md`
-  - [x] Create `TODO.md` (or update if existing)
-  - [x] Create `CHANGELOG.md`
-- [ ] **Address Code Duplication and Unused Code:**
-  - [ ] **`core/models.py`**: Investigate and remove if redundant.
-  - [ ] **`engines/fal/config.py`**: Remove duplicate `FalApiClient`.
-  - [ ] **`ImageSizeWH`**: Consolidate definition to `core/config.py`.
-  - [ ] **Unused `run_upscale`/`run_outpaint`**: Remove if truly unused.
-- [ ] **Streamline Configuration and Core Logic:**
-  - [ ] **Output Directory Logic (`cli.py`)**: Simplify, potentially remove `PathManager` dependency for MVP.
-  - [ ] **CLI Async Structure (`cli.py`)**: Evaluate refactoring (minor).
-- [ ] **Review and Refine CLI Arguments and Commands:**
-  - [ ] **Upscale Tool Parameters (`cli.py`)**: Assess if simplification is needed (assume current is fine for now).
-  - [ ] **Default Prompts for Upscalers (`cli.py`)**: Confirm behavior.
-- [ ] **Documentation and Helper Scripts:**
-  - [ ] **`README.md`**: Update to reflect changes.
-  - [ ] **`cleanup.py`**: Decide on its role/necessity for MVP.
-  - [ ] **LoRA Configuration**: Review and ensure robustness.
-- [ ] **Testing:**
-  - [ ] Ensure existing tests pass.
-  - [ ] Add/modify tests for significant changes.
-- [ ] **Final Review and Submission:**
-  - [ ] Final code review.
-  - [ ] Update `PLAN.md` and `TODO.md`.
-  - [ ] Update `CHANGELOG.md`.
-  - [ ] Submit.
+---
+this_file: TODO.md
+---
+
+# Open work
+
+- [ ] Add the remaining API, plan and local backends for 3.0.0.
+- [ ] Confirm with a paid run that the Chutes SkyReels, WAN, HiDream and rembg endpoints still answer; they are community chutes and can disappear.
+- [ ] Confirm the current Gemini image model IDs behind the `nano`, `flash31`, `pro3` and `flash25` aliases.
