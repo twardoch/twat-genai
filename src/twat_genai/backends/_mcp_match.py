@@ -18,7 +18,6 @@ from typing import Any, NamedTuple
 from twat_genai.backends._mcp_results import (
     GENERIC,
     HANDLES,
-    JOB_FIELDS,
     JOB_GROUPS,
     RESULT_FIELDS,
     Data,
@@ -50,12 +49,8 @@ def match(
     requested: list[str] | None = None,
     plain: Callable[[str], str] = str,
     id_field: str = "",
-    batch: bool = False,
 ) -> Match:
-    """Sort states into our jobs, other jobs and those that fit several of ours.
-
-    With ``batch`` the provider names jobs by ``identifier``, and another handle around the rows names the request.
-    """
+    """Sort states into our jobs, other jobs and those that fit several of ours."""
     own: dict[str, list[Status]] = {job: [] for job in asked}
     if not asked:
         return Match({"": states}, [], [])
@@ -72,20 +67,14 @@ def match(
     def foreign(row: Data) -> bool:
         return bool(field_ids(row, handles)) and not named(row)
 
-    def foreign_output(row: Data) -> bool:
-        """One lookup may return outputs with their own handles. A status or a job or task ID still names a job."""
-        return foreign(row) and (len(asked) > 1 or bool(row.keys() & {"status", "state", *JOB_FIELDS}))
-
     def sibling(owner: str, row: Data) -> bool:
         names = named(row)
         return len(names) == 1 and owner not in names
 
-    def names_request(row: Data) -> bool:
-        return (
-            batch
-            and not row.keys() & {"status", "state", "identifier"}
-            and not any(field_ids(state.body, handles) for state in states)
-        )
+    def not_asked(row: Data) -> bool:
+        """The row names a requested job, but not one that this lookup is about."""
+        names = named(row)
+        return len(names) == 1 and not any(job in asked for job in known[min(names)])
 
     def parent(rows: tuple[Data, ...]) -> str:
         """The one requested job that these enclosing rows name. A list of IDs names no single owner."""
@@ -113,7 +102,7 @@ def match(
                     continue
             found.append((state._replace(body=body), {owner}, True))
             continue
-        elsewhere = any(foreign(row) and not names_request(row) for row in state.envelope)
+        elsewhere = any(foreign(row) for row in state.envelope)
         if not names and (foreign(state.body) or (elsewhere and len(asked) == 1)):
             if whole_reply and not elsewhere:
                 found.append((state, {whole_reply}, False))
@@ -123,8 +112,12 @@ def match(
         body = state.body
         if state.outcome == "completed" and not names:
             removed: list[Data] = []
-            ours = known.keys() & job_ids(body)
-            body = _without(body, foreign if ours else foreign_output, removed)
+            body = _without(body, not_asked, removed)
+            found.extend((Status("completed", state.word, row), named(row), True) for row in removed)
+            if removed and not media(body):
+                continue
+            removed = []
+            body = _without(body, foreign, removed)
             others.extend(Status("completed", state.word, row) for row in removed)
             if removed and not media(body):
                 continue

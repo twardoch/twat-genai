@@ -29,8 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refusals inside any list of an upload or quote reply, or attached to a link or file name, stop the paid command. Harmless values such as `no_error` or a bucket called `error-logs` do not.
 - PixVerse replies that list several image IDs, and a query for a Kling job with and without its watermark, keep every job. A submitted job marked `uploaded` is tracked if it is the only one.
 - Email addresses and tokens in plain error text, in lists and in JSON nested inside text are hidden too. So is a whole object or list under a private name, a cookie header, `--api-key VALUE`, `api_key="VALUE"` and `token=VALUE`.
-- Outputs of a finished job are saved whatever ID field they carry. A reply to a query for one job is accepted if only its outputs have IDs, or if a Magnific reply only names the request. A nested row that names another job of the same query answers that job.
-- Video jobs never save an image field as the result. A failed `video` field counts as a failed result.
+- A nested row that names another job of the same query answers that job.
+- Video jobs never save an image field as the result, unless the row is marked as a video or its link names a video file. A failed `video` field counts as a failed result.
 - Two result links that differ only in `token` are two files. Resuming no longer skips the second one.
 
 ## [3.0.0]

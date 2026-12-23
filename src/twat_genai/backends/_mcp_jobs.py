@@ -50,13 +50,7 @@ def _match(backend: CLIBackend, asked: list[str], requested: list[str], reply: D
     """Name the lookup and the row in each state, then match the reply to jobs."""
     name = ",".join(asked)
     found = match(
-        asked,
-        reply,
-        states,
-        requested=requested,
-        plain=backend.plain_id,
-        id_field=getattr(backend, "status_field", ""),
-        batch=backend.batch_status,
+        asked, reply, states, requested=requested, plain=backend.plain_id, id_field=getattr(backend, "status_field", "")
     )
 
     def label(states: list[Status]) -> list[Status]:

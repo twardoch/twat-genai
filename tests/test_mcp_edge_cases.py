@@ -11,7 +11,7 @@ from tests import test_mcp_status
 from tests.conftest import Wire
 from tests.test_mcp_matching import INPUT, RUNNING, done, pending
 from tests.test_mcp_status import URL, reply
-from twat_genai import BackendError, generate, query
+from twat_genai import BackendError, MediaRequest, generate, get_backend, query
 from twat_genai.backends._secrets import compact, redact_reply
 
 child = test_mcp_status.child
@@ -19,27 +19,52 @@ HANDLES = ["generation_id", "generationId", "task_id", "job_id", "video_id", "id
 VIDEO = "https://media.test/clip.mp4"
 
 
-# --- A. A finished parent with its own ID ---
+# --- A. Children with handles below a finished parent ---
 
 
+@pytest.mark.parametrize("backend", ["higgsfield", "pollo", "runway", "kling", "magnific"])
+@pytest.mark.parametrize("group", ["data", "results", "generations"])
+@pytest.mark.parametrize("field", ["image_url", "url", "images"])
+@pytest.mark.parametrize("many", [True, False])
+@pytest.mark.parametrize("wait", [60, None])
+def test_submission_when_a_request_wraps_the_paid_job_then_its_id_stays_visible(
+    child: Mock, backend: str, group: str, field: str, many: bool, wait: float | None
+) -> None:
+    row = {"job_id": "a", field: [{"url": INPUT}] if field == "images" else INPUT}
+    submitted = {"id": "req", "status": "success", group: [row] if many else row}
+    child.return_value = reply({"job_id": "a", **RUNNING})
+    provider = get_backend(backend)
+    request = MediaRequest("i2v", "cat")
+    ids = provider.ids(submitted, request)
+    assert [provider.plain_id(job) for job in ids] == ["a"]
+    try:
+        result = provider._collect(request, ids, wait, submitted)
+    except BackendError as exc:
+        assert "i2v:a" in str(exc)
+    else:
+        assert result.urls or [
+            job.removeprefix("clean:") for job in (result.job_id or ":").partition(":")[2].split(",")
+        ] == ["a"]
+
+
+@pytest.mark.parametrize("backend", ["higgsfield", "magnific"])
 @pytest.mark.parametrize("handle", HANDLES)
 @pytest.mark.parametrize("group", ["results", "generations"])
 @pytest.mark.parametrize("wait", [True, False])
-@pytest.mark.parametrize("backend", ["higgsfield", "magnific"])
-def test_generate_when_finished_parent_has_an_id_then_any_child_handle_is_an_output(
+def test_generate_when_finished_parent_holds_named_children_then_nothing_disappears(
     child: Mock, backend: str, handle: str, group: str, wait: bool
 ) -> None:
-    outputs = [{handle: f"o{i}", "url": done(f"o{i}")["url"]} for i in range(2)]
-    child.return_value = reply({"id": "J", "status": "completed", group: outputs})
-    result = generate("t2i", "cat", backend=backend, wait=wait)
-    assert result.urls == tuple(o["url"] for o in outputs) and result.job_id is None and "failures" not in result.raw
-    child.assert_called_once()
-
-
-def test_generate_when_parent_is_not_finished_then_children_with_handles_are_jobs(child: Mock) -> None:
-    child.return_value = reply({"id": "request", "results": [{"job_id": "a", "url": URL}, {"job_id": "b", **RUNNING}]})
-    result = generate("t2i", "cat", backend="higgsfield", wait=False)
-    assert "b" in pending(result) and "request" not in pending(result)
+    """The children may be outputs or jobs. Whichever they are, their IDs or links are shown."""
+    links = [done(f"o{i}")["url"] for i in range(2)]
+    submitted = {"id": "J", "status": "completed", group: [{handle: f"o{i}", "url": links[i]} for i in range(2)]}
+    child.side_effect = lambda args, **_: reply(submitted if child.call_count == 1 else {"error": "job not found"})
+    try:
+        result = generate("t2i", "cat", backend=backend, wait=wait)
+        shown = f"{result.job_id} {result.raw} {result.urls}"
+    except BackendError as exc:
+        shown = str(exc)
+    assert all(f"o{i}" in shown or links[i] in shown for i in range(2))
+    assert sum("generate" in str(call.args[0]) for call in child.call_args_list) == 1
 
 
 # --- B. Links that differ only in a token ---
@@ -77,22 +102,59 @@ def test_resume_when_two_outputs_look_the_same_then_the_full_link_tells_them_apa
     assert query("magnific", begun.job_id or "").urls == (f"{URL}?sig=3",)
 
 
-# --- C. One job was asked for ---
+# --- C. Replies that do not name the requested job ---
 
 
-@pytest.mark.parametrize("backend", ["higgsfield", "magnific", "pika", "runway"])
-@pytest.mark.parametrize("handle", ["generation_id", "generationId", "video_id", "identifier"])
-def test_query_when_only_outputs_have_unknown_handles_then_save_them(child: Mock, backend: str, handle: str) -> None:
-    child.return_value = reply({"status": "completed", "images": [{handle: "x", "url": URL}]})
+NAMED_OUTPUTS = {handle: {"status": "completed", "images": [{handle: "x", "url": URL}]} for handle in HANDLES}
+
+
+@pytest.mark.parametrize(
+    ("backend", "body"),
+    [
+        *(("magnific", body) for body in NAMED_OUTPUTS.values()),
+        # Higgsfield names jobs by job_id, so a generation or video ID there names an output.
+        *(("higgsfield", NAMED_OUTPUTS[handle]) for handle in ("task_id", "job_id", "identifier")),
+        *(
+            (backend, {handle: "wait-1", "results": [done("x")]})
+            for backend in ("higgsfield", "magnific")
+            for handle in ("task_id", "job_id")
+        ),
+    ],
+)
+def test_query_when_reply_names_something_else_then_job_and_reply_stay_visible(
+    child: Mock, backend: str, body: dict, wire: Wire
+) -> None:
+    child.return_value = reply(body)
     result = query(backend, "t2i:J")
-    assert result.urls == (URL,) and result.job_id is None and "failures" not in result.raw
+    assert result.job_id == "t2i:J" and not result.files and not wire.requests
+    assert "https://media.test/" in str(result.raw["failures"])
+    child.assert_called_once()
 
 
-@pytest.mark.parametrize("handle", ["task_id", "job_id"])
-def test_query_when_batch_envelope_has_a_request_handle_then_its_unnamed_row_is_ours(child: Mock, handle: str) -> None:
-    child.return_value = reply({handle: "wait-1", "results": [done("a")]})
-    result = query("magnific", "t2i:a")
+@pytest.mark.parametrize("backend", ["higgsfield", "magnific"])
+def test_query_when_a_foreign_envelope_lists_our_job_then_report_the_other_one(child: Mock, backend: str) -> None:
+    rows = [{"identifier": job, "url": done(job)["url"]} for job in "az"]
+    child.return_value = reply({"id": "w1", "status": "completed", "jobs": rows})
+    result = query(backend, "t2i:a")
     assert result.urls == (done("a")["url"],) and result.job_id is None
+    assert "'identifier': 'z'" in str(result.raw["failures"])
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        done("a", job_id="a"),
+        {"status": "completed", "images": [{"identifier": "a", "url": done("a")["url"]}]},
+        {"id": "w1", "status": "completed", "jobs": [{"identifier": "a", "url": done("a")["url"]}]},
+        {"results": [done("a", job_id="a")]},
+    ],
+)
+def test_query_when_the_second_lookup_returns_the_first_job_then_the_second_stays_open(
+    child: Mock, wrong: dict
+) -> None:
+    child.side_effect = [reply(done("a", job_id="a")), reply(wrong)]
+    result = query("higgsfield", "t2i:a,b")
+    assert result.urls == (done("a")["url"],) and pending(result) == ["b"]
 
 
 @pytest.mark.parametrize(
@@ -147,6 +209,7 @@ def test_query_when_video_job_shows_image_and_video_then_save_the_video(child: M
         ("https://media.test/dl?file=clip.mp4&sig=1", True),
         ("https://media.test/poster.jpg?for=clip.mp4", False),
         ("https://media.test/dl?file=poster.jpg", False),
+        ("https://media.test/clip.m4v", True),
     ],
 )
 def test_query_when_video_is_listed_as_an_image_then_its_link_decides(child: Mock, link: str, saved: bool) -> None:
@@ -156,6 +219,15 @@ def test_query_when_video_is_listed_as_an_image_then_its_link_decides(child: Moc
     else:
         with pytest.raises(BackendError, match="No media"):
             query("heygen", "t2v:J")
+
+
+@pytest.mark.parametrize("mark", [{"type": "video"}, {"mediaType": "VIDEO"}, {"type": "video/mp4"}])
+def test_query_when_an_image_field_holds_a_row_marked_as_video_then_save_it(child: Mock, mark: dict) -> None:
+    link = "https://media.test/download/17"
+    rows = [{**mark, "url": link}, {"type": "image", "url": INPUT}, {**mark, "image_url": INPUT}]
+    child.return_value = reply({"job_id": "J", "status": "completed", "images": rows})
+    result = query("heygen", "t2v:J")
+    assert result.urls == (link,) and result.job_id is None
 
 
 def test_query_when_image_job_failed_beside_its_video_field_then_input_is_not_saved(child: Mock, wire: Wire) -> None:
