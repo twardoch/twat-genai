@@ -21,4 +21,6 @@ All ten generators accept `t2i`. For `i2i`, supply one local image to `bonsai-gg
 - After downloading Anima, Infinity or Qwen Fun-Acc, run `twat-genai local RUNNER prepare`. For Anima, also start `twat-genai local anima-gguf serve` in another terminal.
 - Two tools run only through `local`. Mindview needs `download`, `prepare` and `serve` in order, plus Git and pnpm. For Qwen prompt rewriting, run `twat-genai local qwen-pe download --mode t2i` (or `i2i`) before using `"enhance":true` with Qwen GGUF or MLX.
 
-`twat-genai-local RUNNER ACTION` also forwards runner arguments and returns the runner’s exit status. Use `generate --dry_run` with the usual arguments to preview the command without starting a process.
+`twat-genai-local RUNNER ACTION` also forwards runner arguments and returns the runner’s exit status.
+
+Use `generate --dry_run` to check option names, value types and choices and preview the command without starting a process. The runner checks its remaining numeric limits, such as image size multiples and model-specific step ranges, when you generate the image.

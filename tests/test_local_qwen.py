@@ -23,7 +23,9 @@ def isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     monkeypatch.setenv("TWAT_GENAI_MODELS", str(tmp_path))
     monkeypatch.syspath_prepend(str(RUNNERS))
     monkeypatch.delitem(sys.modules, "_common", raising=False)
+    monkeypatch.delitem(sys.modules, "qwen_pe", raising=False)
     yield
+    sys.modules.pop("qwen_pe", None)
     sys.modules.pop("_common", None)
 
 
@@ -120,3 +122,40 @@ def test_qwen_mlx_when_missing_then_no_enhancer(
     monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=AssertionError("enhancer started")))
     assert invoke("mlx", "t2i", "--prompt=hi", "--enhance") == 1
     assert "twat-genai local qwen-mlx download" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("name", "mode"), [("mlx", "t2i"), ("gguf", "i2i")])
+@pytest.mark.parametrize("target", ["direct", "final", "default"])
+def test_qwen_when_output_aliases_enhancer_then_no_child(
+    name: str,
+    mode: str,
+    target: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    png_file: str,
+) -> None:
+    from argparse import Namespace
+
+    files = runpy.run_path(str(RUNNERS / f"qwen_{name}.py"))["model_files"]
+    if name == "gguf":
+        args = Namespace(
+            model="uc-q4_k_m", dry_run=True, image=png_file, llm=None, vae=None, llm_vision=None, lora=None
+        )
+        weights = list(files(args).values())
+    else:
+        weights = files()
+    pe = runpy.run_path(str(RUNNERS / "qwen_pe.py"))["model_files"](mode)
+    for weight in [*weights, *pe]:
+        weight.parent.mkdir(parents=True, exist_ok=True)
+        weight.write_bytes(b"fixture")
+    alias = Path("qwen21-joy-4bit-hi.png" if name == "mlx" else "qwen21-uc-q4_k_m-hi.png")
+    alias.hardlink_to(pe[-1])
+    if target == "final":
+        monkeypatch.setenv("TWAT_GENAI_OUTPUT", str(alias))
+    output = "stage.png" if target == "final" else alias
+    options = [] if target == "default" else [f"--output={output}"]
+    monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=AssertionError("enhancer started")))
+    image = [f"--image={png_file}"] if mode == "i2i" else []
+    assert invoke(name, mode, "--prompt=hi", "--enhance", "--overwrite", *options, *image) == 1
+    assert "same file" in capsys.readouterr().err
+    assert pe[-1].samefile(alias) and pe[-1].read_bytes() == b"fixture"

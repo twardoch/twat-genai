@@ -140,3 +140,30 @@ def test_bonsai_mlx_when_incomplete_shards_then_names_download(
     Path("local/first.safetensors").write_bytes(b"fixture")
     with pytest.raises(FileNotFoundError, match="twat-genai local bonsai-mlx download --model bonsai-image-ternary"):
         module.main()
+
+
+@pytest.mark.parametrize("target", ["direct", "final", "default", "index"])
+def test_bonsai_mlx_when_output_aliases_enhancer_then_stop_before_loading(
+    runner: LoadRunner, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    output = "stage.png" if target == "final" else "forest.png"
+    options = [] if target == "default" else [f"--output={output}"]
+    module = runner("bonsai_mlx", "t2i", "--model-path=local", "--prompt=forest", "--enhance", "--overwrite", *options)
+    Path("local").mkdir()
+    Path("local/model.safetensors").write_bytes(b"fixture")
+    shard = Path(module.LLM_REPOS[1]) / "model.safetensors"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(b"weights")
+    protected = shard
+    if target == "index":
+        protected = shard.with_suffix(".safetensors.index.json")
+        protected.write_text('{"weight_map":{"a":"model.safetensors"}}')
+    Path("forest.png").hardlink_to(protected)
+    if target == "final":
+        monkeypatch.setenv("TWAT_GENAI_OUTPUT", "forest.png")
+    load = Mock(side_effect=AssertionError("enhancement started"))
+    monkeypatch.setitem(sys.modules, "mlx_lm", SimpleNamespace(load=load, generate=Mock()))
+    monkeypatch.setattr(module, "render", Mock(side_effect=AssertionError("render started")))
+    with pytest.raises(ValueError, match="same file"):
+        module.main()
+    assert shard.read_bytes() == b"weights" and protected.samefile("forest.png")

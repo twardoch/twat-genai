@@ -369,7 +369,7 @@ def poll[T](
     deadline = time.monotonic() + timeout if timeout else _DEADLINE.get()
     token = _DEADLINE.set(deadline)
     try:
-        delay = initial_delay if timeout else 0
+        delay = initial_delay
         while True:
             if delay:
                 sleep(remaining(delay))

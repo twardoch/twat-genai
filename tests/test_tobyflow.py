@@ -109,7 +109,10 @@ def test_generate_when_browser_delivery_then_only_matching_tile_saved(child, mon
         reply(
             {
                 "status": "completed",
-                "results": [{"identity": "other"}, {"source": "history", "identity": "mine", "provider": "flow"}],
+                "results": [
+                    {"identity": "other", "status": "failed"},
+                    {"source": "history", "identity": "mine", "provider": "flow"},
+                ],
             }
         ),
         reply({"job_id": "fetch"}),

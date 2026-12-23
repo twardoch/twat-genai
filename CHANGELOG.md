@@ -49,7 +49,10 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 ### Fixed
 
 - Account commands read their stdin payload from a temporary file. On Python 3.12, a slow-starting client now receives the full image request even after a two-second shutdown check.
-- Account backends check `success: false` and `ok: false` after unpacking the provider reply. A refusal reports the reason immediately. A partial batch saves completed items before reporting failures and exiting with status 1.
+- Failed uploads, reference imports, schema lookups and quotes stop account generation before it can spend credits.
+- Account backends report refusals immediately even when `content` is missing or malformed. Generation and query save completed items before reporting a partial failure, including when a separate message accompanies the results.
+- Bonsai MLX and Qwen GGUF and MLX protect prompt enhancer weights from overwrites. When run directly, they derive the default filename from the original prompt before enhancement.
+- Local dry runs reject unknown runner options, invalid types and unsupported choices. Both local entry points forward arguments after `--` literally, including `--help`.
 
 - Polling now shares one deadline across waits, retries, connections, response bodies and account commands. A timeout returns the job ID for later collection. Grok's initial wait counts towards the timeout.
 - HTTP retries skip intermediate error bodies. Final diagnostics use at most 4 KiB within the remaining time and omit compressed streams.
@@ -64,7 +67,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - Offline verification passed 837 tests with mocked provider processes and HTTP, including fake-clock retries, shutdown and CLI exit checks. Direct Ruff lint and format checks passed.
 
 - ModelsLab retains job IDs, status and provider messages, recognises queued and pending submissions, reports catalogue errors and uses a browser user agent for result downloads.
-- Grok waits 2.5 seconds before polling a new video, reports terminal failures and preserves unknown states. Query filenames distinguish jobs even when their IDs produce the same slug. Each video needs a separate paid call (`n=1`).
+- Grok waits 2.5 seconds before polling a new video, including the single check with `timeout=0`. It reports terminal failures and preserves unknown states. Query filenames distinguish jobs even when their IDs produce the same slug. Each video needs a separate paid call (`n=1`).
 - ArliAI tries its fallback catalogue after read errors except authentication failures. Poe requires a motion prompt and can use its second enhancer after an empty answer or HTTP 429.
 - Grok and known fal endpoints reject incompatible operations. Quotio Nano rejects unsupported options, Gemini relighting resolves `nano`, and OpenAI omits unset fields.
 - Offline verification passed 718 tests including simulated outages, delayed downloads and single-submission checks.

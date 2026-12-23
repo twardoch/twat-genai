@@ -25,9 +25,9 @@ TILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 BANANA = re.compile(r"Nano Banana (\d+(?:\.\d+)?)(?: Pro)?", re.I)
 
 
-def _call(tool: str, **params: object) -> Data:
+def _call(tool: str, *, allow_partial: bool = False, **params: object) -> Data:
     args = [EXE, "--json", tool]
-    return run([*args, "--stdin"], stdin=params) if params else run(args)
+    return run([*args, "--stdin"], stdin=params, allow_partial=allow_partial) if params else run(args)
 
 
 def _runner(wanted: str | None) -> str:
@@ -86,7 +86,7 @@ def _browser(tool: str, **params: object) -> Data:
 
     def check() -> Data | None:
         nonlocal word
-        data = _call("get-job", job_id=job_id)
+        data = _call("get-job", job_id=job_id, allow_partial=True)  # other saved items may have failed
         result = status(data, TobyFlowBackend.completed_states, TobyFlowBackend.failed_states)
         word = result.word
         if result.outcome == "unreadable":
@@ -200,10 +200,10 @@ class TobyFlowBackend(CLIBackend):
 
     def submit(self, args: list[str], timeout: float = 120) -> Data:
         if args[0] == "opencli":
-            return run(args, paid=True, timeout=max(timeout, 1800))
+            return super().submit(args, max(timeout, 1800))
         payload = json.loads(args[-1])
         since = int(time.time() * 1000)
-        data = run(args[:-1], stdin=payload, paid=True, timeout=timeout)
+        data = run(args[:-1], stdin=payload, paid=True, timeout=timeout, allow_partial=True)
         return data | {"runner_id": payload["runner_id"], "since": since}
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:
@@ -238,7 +238,7 @@ class TobyFlowBackend(CLIBackend):
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         if job.startswith("oc:"):
             return {"status": "completed"}
-        data = _call("get-job", job_id=unquote(job.partition("?")[0]))
+        data = _call("get-job", job_id=unquote(job.partition("?")[0]), allow_partial=True)
         # A browser delivery failure can leave completed tiles in saved results.
         if (
             "?" in job

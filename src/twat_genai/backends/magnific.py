@@ -78,4 +78,7 @@ class MagnificBackend(CLIBackend):
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         ids = job.split(",")
-        return run(command(self.exe, "magnific--creations-wait", {"identifiers": ids, "timeout_seconds": 1}))
+        return run(
+            command(self.exe, "magnific--creations-wait", {"identifiers": ids, "timeout_seconds": 1}),
+            allow_partial=True,
+        )

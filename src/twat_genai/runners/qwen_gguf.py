@@ -13,20 +13,6 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from _common import (
-    ROOT,
-    add_bool,
-    default_output,
-    enhance_prompt,
-    find_sd_cli,
-    model_status,
-    require_weights,
-    run_cli,
-    sd_command,
-    staged_output,
-    weights_ready,
-)
-
 UC_REPO = "abenzerps/Qwen-Image-2.1-Uncensored-GGUF"
 UNSLOTH_REPO = "unsloth/Qwen-Image-2.1-GGUF"
 VIGGLE_REPO = "Abiray/Qwen-Image-2.1-viggle-turbo-v0.2.1-6step-GGUF"
@@ -103,6 +89,7 @@ def model_file(model: str) -> tuple[str, str]:
 
 def download(repo: str, filename: str) -> Path:
     """Fetch one model file into its canonical volume directory, resuming if needed."""
+    from _common import ROOT
     from huggingface_hub import hf_hub_download
 
     return Path(hf_hub_download(repo_id=repo, filename=filename, local_dir=ROOT / repo))
@@ -128,6 +115,8 @@ def dimensions(dim: str) -> tuple[int, int]:
 
 def model_files(args: argparse.Namespace) -> dict[str, Path]:
     """Collect all inputs before handing any filenames to sd-cli."""
+    from _common import ROOT, require_weights
+
     paths = {
         "diffusion": ROOT.joinpath(*model_file(args.model)),
         "llm": Path(args.llm) if args.llm else ROOT / ENCODER_REPO / ENCODER_FILE,
@@ -145,26 +134,35 @@ def model_files(args: argparse.Namespace) -> dict[str, Path]:
     return paths
 
 
-def build_command(args: argparse.Namespace, files: dict[str, Path], output: Path | str) -> list[str]:
-    """Build the documented sd-cli command and fail before an incomplete run."""
-    lora = args.lora
-    viggle = args.model.startswith("viggle-")
+def sampling(model: str, lora: str | None, steps: int | None, cfg_scale: float | None) -> tuple[int, float]:
+    """Resolve the checkpoint's sampling settings for both preview and rendering."""
+    viggle = model.startswith("viggle-")
     accelerated = viggle or lora in ("turbo8", "pruna-8", "pruna-5")
     if viggle and lora:
         msg = "The fused Viggle checkpoint cannot use an additional LoRA"
         raise ValueError(msg)
     adapter = ADAPTERS.get(lora) if lora else None
-    binary = find_sd_cli(args.sd_cli, dry_run=args.dry_run)
-    width, height = dimensions(args.dim)
     preset_steps = 6 if viggle else adapter[2] if adapter else 20
-    steps = args.steps if args.steps is not None else preset_steps
+    steps = steps if steps is not None else preset_steps
     if accelerated and steps != preset_steps:
-        msg = f"{lora if lora else args.model} requires exactly {preset_steps} steps"
+        msg = f"{lora if lora else model} requires exactly {preset_steps} steps"
         raise ValueError(msg)
-    cfg = args.cfg_scale if args.cfg_scale is not None else (1.0 if viggle or adapter else 6.0)
+    cfg = cfg_scale if cfg_scale is not None else (1.0 if viggle or adapter else 6.0)
     if accelerated and cfg != 1.0:
         msg = "Accelerated models require --cfg-scale 1"
         raise ValueError(msg)
+    return steps, cfg
+
+
+def build_command(args: argparse.Namespace, files: dict[str, Path], output: Path | str) -> list[str]:
+    """Build the documented sd-cli command and fail before an incomplete run."""
+    from _common import find_sd_cli, sd_command
+
+    lora = args.lora
+    adapter = ADAPTERS.get(lora)
+    steps, cfg = sampling(args.model, lora, args.steps, args.cfg_scale)
+    binary = find_sd_cli(args.sd_cli, dry_run=args.dry_run)
+    width, height = dimensions(args.dim)
     prompt = args.prompt
     if adapter:
         prompt += f" <lora:{Path(adapter[1]).stem}:{args.lora_strength}>"
@@ -181,7 +179,7 @@ def build_command(args: argparse.Namespace, files: dict[str, Path], output: Path
     ]
     if adapter:
         command += ["--lora-model-dir", str(files["adapter"].parent)]
-    schedule = "viggle" if viggle else lora
+    schedule = "viggle" if args.model.startswith("viggle-") else lora
     if schedule in SIGMAS:
         command += ["--sigmas", SIGMAS[schedule]]
     if lora == "nsfw":
@@ -200,6 +198,17 @@ def build_command(args: argparse.Namespace, files: dict[str, Path], output: Path
 
 def main() -> int:
     """Expose models, downloads, text generation and image editing."""
+    from _common import (
+        ROOT,
+        add_bool,
+        default_output,
+        enhance_prompt,
+        enhancer_weights,
+        model_status,
+        staged_output,
+        weights_ready,
+    )
+
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("models", help="List supported model aliases and local status")
@@ -259,20 +268,24 @@ def main() -> int:
         msg = "--lora-strength must be positive"
         raise ValueError(msg)
     files = model_files(args)
-    if args.enhance and not args.dry_run:
-        result = enhance_prompt(args)
-        args.prompt = result["rewritten_prompt"]
-        if args.dim == "1024x1024" and result.get("wh_ratio"):
-            args.dim = result["wh_ratio"]
     args.output = args.output or default_output(args.prompt, f"qwen21-{args.model}-")
     if args.dry_run:
         print(shlex.join(build_command(args, files, args.output)))
         return 0
-    with staged_output(args.output, args.overwrite, args.image, args.sd_cli, *files.values()) as temp:
+    with staged_output(
+        args.output, args.overwrite, args.image, args.sd_cli, *files.values(), *enhancer_weights(args)
+    ) as temp:
+        if args.enhance:
+            result = enhance_prompt(args)
+            args.prompt = result["rewritten_prompt"]
+            if args.dim == "1024x1024" and result.get("wh_ratio"):
+                args.dim = result["wh_ratio"]
         subprocess.run(build_command(args, files, temp), check=True)  # noqa: S603 - sd-cli argv
     print(args.output)
     return 0
 
 
 if __name__ == "__main__":
+    from _common import run_cli
+
     raise SystemExit(run_cli(main))

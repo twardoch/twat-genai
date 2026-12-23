@@ -66,18 +66,23 @@ def download(args: argparse.Namespace) -> None:
 def checkpoint_files(path: Path, *download_args: str) -> list[Path]:
     """Packed checkpoint layouts vary between releases."""
     weights = list(path.rglob("*.safetensors"))
-    for index in path.rglob("*.safetensors.index.json"):
+    indices = list(path.rglob("*.safetensors.index.json"))
+    for index in indices:
         shards = json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()
         weights.extend(index.parent / name for name in set(shards))
-    require_weights(weights or [path / "*.safetensors"], "bonsai-mlx", *download_args)
-    return weights
+    inputs = (weights or [path / "*.safetensors"]) + indices
+    require_weights(inputs, "bonsai-mlx", *download_args)
+    return inputs
 
 
-def enhance_prompt(prompt: str, llm: str | None, max_tokens: int = 256) -> str:
-    """Rewrite a prompt using local Ternary-Bonsai weights."""
+def enhancer_model(llm: str | None) -> tuple[Path, list[Path]]:
     paths = [ROOT / repo for repo in LLM_REPOS]
     path = Path(llm).expanduser() if llm else next((p for p in paths if any(p.rglob("*.safetensors"))), paths[0])
-    checkpoint_files(path, "--llm")
+    return path, checkpoint_files(path, "--llm")
+
+
+def enhance_prompt(prompt: str, path: Path, max_tokens: int = 256) -> str:
+    """Rewrite a prompt using local Ternary-Bonsai weights."""
     from mlx_lm import generate, load
 
     try:
@@ -143,16 +148,15 @@ def generate(args: argparse.Namespace) -> None:
     if args.steps < 1:
         msg = "Steps must be positive"
         raise ValueError(msg)
-    if args.enhance:
-        try:
-            prompt = enhance_prompt(prompt, args.llm)
-        except FileNotFoundError:
-            raise
-        except (RuntimeError, ValueError, ImportError) as exc:
-            print(f"Prompt enhancement failed, using original prompt: {exc}", file=sys.stderr)
-        gc.collect()
+    llm, shards = enhancer_model(args.llm) if args.enhance else (None, [])
     output = args.output or default_output(prompt)
-    with staged_output(output, args.overwrite, args.image, args.file_prompt, *weights) as target:
+    with staged_output(output, args.overwrite, args.image, args.file_prompt, *weights, *shards) as target:
+        if llm:
+            try:
+                prompt = enhance_prompt(prompt, llm)
+            except (RuntimeError, ValueError, ImportError) as exc:
+                print(f"Prompt enhancement failed, using original prompt: {exc}", file=sys.stderr)
+            gc.collect()
         render(args, prompt, path, target)
     print(f"Image saved: {output} (seed {args.seed})")
 
@@ -187,7 +191,9 @@ def main() -> int:
     elif args.command == "download":
         download(args)
     elif args.command == "enhance":
-        print(enhance_prompt(read_prompt(args.prompt, args.file_prompt), args.llm, args.max_tokens))
+        prompt = read_prompt(args.prompt, args.file_prompt)
+        llm, _ = enhancer_model(args.llm)
+        print(enhance_prompt(prompt, llm, args.max_tokens))
     else:
         generate(args)
     return 0

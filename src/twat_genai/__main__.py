@@ -169,7 +169,8 @@ def main() -> None:
 
 def _dispatch_local(args: list[str], name: str) -> None:
     # Let the runner parse its own flags. Keep launcher help free of child processes.
-    if not any(arg in ("-h", "-help", "--help") or arg.startswith("--help=") for arg in args):
+    options = args[: args.index("--")] if "--" in args else args
+    if not any(arg in ("-h", "-help", "--help") or arg.startswith("--help=") for arg in options):
         args = ["--", *args]
     run_cli(_local, name=name, argv=args)
 

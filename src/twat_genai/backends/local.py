@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
+import argparse
 import os
-import re
 import shlex
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, ClassVar
@@ -16,13 +16,48 @@ from platformdirs import user_data_dir
 
 from twat_genai.backends._output import output_path, save_media, validate_output
 from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation, Route, RunnerError
-from twat_genai.runners._common import OFFLINE
+from twat_genai.runners import qwen_gguf
+from twat_genai.runners._common import OFFLINE, _boolean, parse_dim
 
 RUNNERS = Path(__file__).parents[1] / "runners"
 EDITORS = {"bonsai-gguf", "bonsai-mlx", "qwen-gguf", "qwen-mlx", "qwen-funacc"}
 GENERATORS = EDITORS | {"anima-gguf", "infinity-gguf", "lens-mlx", "supra-onnx", "zimage-ios"}
 ALL = GENERATORS | {"mindview", "qwen-pe"}
-VARIANTS = {"qwen-gguf", "bonsai-gguf", "bonsai-mlx"}
+_BONSAI_MODELS = {
+    "bonsai-gguf": ("bonsai-flux2-klein-q2_k", "tokforge-bonsai-tq2"),
+    "bonsai-mlx": ("bonsai-image-ternary", "bonsai-image-binary"),
+}
+_SIZE = {"width": int, "height": int, "seed": int}
+_IMAGE = {**_SIZE, "steps": int}
+_BONSAI = {**_IMAGE, "dim": str, "file-prompt": str, "llm": str, "verbose": _boolean}
+_SD = {"cfg-scale": float, "vae": str, "sd-cli": str}
+_OPTIONS: dict[str, dict[str, Callable[[str], Any]]] = {
+    "anima-gguf": {**_IMAGE, "server": str, "timeout": int},
+    "bonsai-gguf": {**_BONSAI, **_SD, "threads": int, "timeout": float, "offload-to-cpu": _boolean},
+    "bonsai-mlx": {**_BONSAI, "model-path": str, "low-ram": _boolean, "enhance": _boolean},
+    "infinity-gguf": {"pn": str, "seed": int, "cfg-scale": float, "tau": float},
+    "lens-mlx": {**_IMAGE, "quantize": int},
+    "qwen-funacc": {**_SIZE, "device": str},
+    "qwen-gguf": {
+        **_SD,
+        "dim": qwen_gguf.dimensions,
+        "steps": int,
+        "lora": str,
+        "lora-strength": float,
+        "seed": int,
+        "llm": str,
+        "llm-vision": str,
+        "enhance": _boolean,
+    },
+    "qwen-mlx": {**_IMAGE, "strength": float, "low-ram": _boolean, "enhance": _boolean},
+    "supra-onnx": {"steps": int, "cfg": float, "seed": int, "provider": str},
+    "zimage-ios": {**_IMAGE, "sd-cli": str},
+}
+_CHOICES = {
+    "device": ("mps", "cuda", "cpu"),
+    "pn": ("0.06M", "0.25M", "1M"),
+    "lora": qwen_gguf.ADAPTERS,
+}
 
 
 def model_root() -> Path:
@@ -71,20 +106,40 @@ def _arguments(request: MediaRequest, runner: str, variant: str) -> list[str]:
     elif request.images:
         msg = "Use i2i with a local input image"
         raise BackendError(msg)
+    options = _OPTIONS[runner]
+    if request.operation == "i2i" and runner in _BONSAI_MODELS:
+        options = {**options, "strength": float}
+    params: dict[str, Any] = {}
     if variant:
         args.append(f"--model={variant}")
     for key, value in request.params.items():
         name = key.replace("_", "-")
-        if (
-            not re.fullmatch("[a-z][a-z0-9-]*", name)
-            or any(
-                flag.startswith(name) for flag in ("prompt", "image", "output", "overwrite", "dry-run", "model", "help")
-            )
-            or not isinstance(value, str | int | float | Path)
-        ):
+        if name not in options or not isinstance(value, str | int | float | Path):
             msg = f"Invalid {runner} option: {key}"
             raise BackendError(msg)
-        args.append(f"--{name}={str(value).lower() if isinstance(value, bool) else value}")
+        text = str(value).lower() if isinstance(value, bool) else str(value)
+        try:
+            params[name] = options[name](text)
+        except (ValueError, OverflowError, argparse.ArgumentTypeError) as exc:
+            msg = f"Invalid {runner} option {key}: {exc}"
+            raise BackendError(msg) from exc
+        if (
+            (name in _CHOICES and text not in _CHOICES[name])
+            or (name in {"steps", "cfg", "timeout", "lora-strength"} and params[name] <= 0)
+            or (name == "server" and not text.startswith(("http://", "https://")))
+        ):
+            msg = f"Invalid {runner} option {key}: {text}"
+            raise BackendError(msg)
+        args.append(f"--{name}={text}")
+    try:
+        if runner == "qwen-gguf":
+            if variant:
+                qwen_gguf.model_file(variant)
+            qwen_gguf.sampling(variant, params.get("lora"), params.get("steps"), params.get("cfg-scale"))
+        elif runner in _BONSAI_MODELS:
+            parse_dim(params.get("dim"), 1024, 1024)
+    except (ValueError, OverflowError) as exc:
+        raise BackendError(str(exc)) from exc
     return args
 
 
@@ -103,7 +158,7 @@ class LocalBackend(Backend):
     def generate(self, request: MediaRequest) -> MediaResult:
         runner, sep, variant = (request.model or "qwen-gguf").partition(":")
         if runner not in (EDITORS if request.operation == "i2i" else GENERATORS) or (
-            sep and (not variant or runner not in VARIANTS)
+            sep and (not variant or (runner != "qwen-gguf" and variant not in _BONSAI_MODELS.get(runner, ())))
         ):
             msg = f"Unsupported local model for {request.operation}: {request.model}"
             raise BackendError(msg)

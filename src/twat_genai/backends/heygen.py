@@ -67,4 +67,4 @@ class HeyGenBackend(CLIBackend):
         return [self.exe, *command(self.exe, tool, params)[2:]]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run([self.exe, "heygen--get-video", "--video-id", job])
+        return run([self.exe, "heygen--get-video", "--video-id", job], allow_partial=True)

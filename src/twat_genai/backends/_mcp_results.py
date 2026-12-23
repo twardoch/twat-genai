@@ -6,23 +6,39 @@ import re
 from typing import Any, Literal, NamedTuple
 
 from twat_genai.backends import _io
-from twat_genai.backends.base import BackendError
+from twat_genai.backends.base import FAILED_STATES, BackendError
 
 type Data = dict[str, Any]
 SIGNED_OUT = re.compile(r"not (?:signed|logged) in|sign[ -]?in required|unauthori[sz]ed|authentication failed", re.I)
 TOBY_TERMINAL = ("completed", "failed", "cancelled")
+BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs")
 
 
 def batch_field(data: Data) -> str:
     """Distinguish per-item states from ordinary lists of output URLs."""
-    for key in ("generations", "results", "images", "data", "works", "outputs"):
+    for key in BATCH_FIELDS:
         rows = data.get(key)
         if isinstance(rows, list) and any(isinstance(r, dict) and ("status" in r or "state" in r) for r in rows):
             return key
     return ""
 
 
-def decode(text: str, executable: str) -> Data:
+def _refused(data: Data) -> bool:
+    return data.get("ok") is False or data.get("success") is False
+
+
+def _has_failure(data: Data) -> bool:
+    """A failed upload can still include a usable-looking identifier."""
+    failed = FAILED_STATES | {"fail"}
+    for key in (*BATCH_FIELDS, "creation", "creations", "uploads", "items"):
+        value = data.get(key)
+        for row in value if isinstance(value, list) else [value]:
+            if isinstance(row, dict) and status(row, frozenset(), failed).outcome == "failed":
+                return True
+    return status(data, frozenset(), failed).outcome == "failed"
+
+
+def decode(text: str, executable: str, *, allow_partial: bool = False) -> Data:
     if executable == "pollo":
         text = re.sub(r"^[^\[{]*", "", text)
     try:
@@ -32,16 +48,18 @@ def decode(text: str, executable: str) -> Data:
             raise
         envelope, _ = json.JSONDecoder().raw_decode(text, text.index("{"))
     if isinstance(envelope, list):
-        return {"items": envelope}
+        envelope = {"items": envelope}
     if not isinstance(envelope, dict):
         raise ValueError
     result = _unwrap(envelope, executable)
-    refused = any(part.get("ok") is False or part.get("success") is False for part in (result, envelope))
-    if not refused and executable == "mcx-tobyflow" and result.get("status") in TOBY_TERMINAL:
+    refused = _refused(envelope) or _refused(result)
+    if allow_partial and not refused and executable == "mcx-tobyflow" and result.get("status") in TOBY_TERMINAL:
         return result
+    if not allow_partial and (_has_failure(result) or (result is not envelope and _has_failure(envelope))):
+        raise BackendError(text)
     error = result.get("error") or envelope.get("error") or envelope.get("isError")
     if refused or error or SIGNED_OUT.search(str(result.get("message", ""))):
-        if batch_field(result):
+        if allow_partial and batch_field(result):
             reason = error or result.get("message") or envelope.get("message") or envelope.get("reason") or True
             return {**result, "error": reason}
         raise BackendError(text)
@@ -56,12 +74,18 @@ def _unwrap(envelope: Data, executable: str) -> Data:
         return body if isinstance(body, dict) else envelope
     data = envelope.get("structuredContent") or {}
     if not isinstance(data, dict):
+        if _refused(envelope):
+            return envelope
         raise ValueError
-    texts = [
-        block["text"]
-        for block in envelope.get("content", [])
-        if isinstance(block, dict) and block.get("type") == "text"
-    ]
+    content = envelope.get("content", [])
+    if not isinstance(content, list) or any(
+        isinstance(block, dict) and block.get("type") == "text" and not isinstance(block.get("text"), str)
+        for block in content
+    ):
+        if not (_refused(envelope) or _refused(data)):
+            raise ValueError
+        content = []
+    texts = [block["text"] for block in content if isinstance(block, dict) and block.get("type") == "text"]
     for text_block in texts:
         value = text_block
         if executable == "mcx-tobyflow":
@@ -70,15 +94,17 @@ def _unwrap(envelope: Data, executable: str) -> Data:
                 continue
             if value.startswith("GENERATION SUMMARY"):
                 value = value.partition("\n")[2]
-        elif data:
-            break
         try:
             block = json.loads(value)
         except ValueError:
             if SIGNED_OUT.search(value):
-                raise BackendError(value) from None
+                data["error"] = value
             continue
-        if isinstance(block, dict):
+        if data and executable != "mcx-tobyflow":
+            # Structured results take precedence, but accompanying text can still refuse the request.
+            if isinstance(block, dict) and _has_failure(block):
+                data["error"] = block.get("error") or block.get("message") or block.get("reason") or True
+        elif isinstance(block, dict):
             data.update(block)
         elif isinstance(block, list):
             data["items"] = block
@@ -86,6 +112,8 @@ def _unwrap(envelope: Data, executable: str) -> Data:
         data["job_ids"] = ids
     if texts and envelope.get("structuredContent"):
         data.setdefault("content", texts)
+    if data and batch_field(envelope) and not batch_field(data):
+        return envelope | data
     return data or envelope
 
 
@@ -173,11 +201,13 @@ def status(reply: Data, completed: frozenset[str], failed: frozenset[str]) -> St
     """Only explicit success can authorise a download, even if a preview URL is present."""
     word = reply.get("status", reply.get("state"))
     word = word.strip() if isinstance(word, str) else ""
-    if word.lower() in failed or reply.get("error"):
+    if word.lower() in failed or reply.get("error") or _refused(reply):
         return Status("failed", word or "error", reply)
     for key in ("generation", "task", "job", "data"):
         nested = reply.get(key)
-        if isinstance(nested, dict) and ("status" in nested or "state" in nested or nested.get("error")):
+        if isinstance(nested, dict) and (
+            "status" in nested or "state" in nested or nested.get("error") or _refused(nested)
+        ):
             child = status(nested, completed, failed)
             if child.outcome == "failed" or not word or word.lower() in completed:
                 return child

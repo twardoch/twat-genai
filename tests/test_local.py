@@ -80,6 +80,36 @@ def test_local_when_options_could_override_paths_then_refused(params: dict) -> N
         generate("t2i", "a", backend="local", dry_run=True, **params)
 
 
+@pytest.mark.parametrize(
+    "model,params",
+    [
+        ("supra-onnx", {"bogus": 1}),
+        ("supra-onnx", {"steps": 0}),
+        ("supra-onnx", {"cfg": -1}),
+        ("anima-gguf", {"port": 8188}),  # serve only
+        ("anima-gguf", {"server": "file:///tmp"}),
+        ("bonsai-gguf", {"strength": 0.5}),  # i2i only
+        ("bonsai-mlx", {"max_tokens": 1}),  # enhance only
+        ("bonsai-mlx:unknown", {}),
+        ("infinity-gguf", {"pn": "bad"}),
+        ("lens-mlx", {"seed": 1.5}),
+        ("qwen-funacc", {"device": "bad"}),
+        ("qwen-gguf:unknown", {}),
+        ("qwen-gguf", {"dim": "bad"}),
+        ("qwen-gguf", {"dim": "31x256"}),
+        ("qwen-gguf:viggle-q4_k_m", {"lora": "pruna-5"}),
+        ("qwen-gguf", {"lora": "pruna-5", "steps": 6}),
+        ("qwen-gguf", {"lora": "bad"}),
+        ("qwen-gguf", {"cfg_scale": "bad"}),
+        ("qwen-mlx", {"enhance": "yes"}),
+        ("zimage-ios", {"steps": False}),
+    ],
+)
+def test_local_preview_when_runner_refuses_option_then_no_process(model: str, params: dict) -> None:
+    with pytest.raises(BackendError):
+        generate("t2i", "oak", backend="local", model=model, dry_run=True, **params)
+
+
 def test_local_when_child_succeeds_then_publish_without_clobbering_inputs(
     png_file: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

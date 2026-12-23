@@ -31,6 +31,55 @@ def reply(data: object, code: int = 0) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], code, json.dumps(data), "")
 
 
+@pytest.mark.parametrize(
+    ("backend", "failure", "code"),
+    [
+        ("magnific", {"success": False}, 0),
+        ("magnific", {}, 1),
+        ("magnific", {}, 0),
+        ("higgsfield", {"ok": False, "media_id": "stale"}, 0),
+        ("higgsfield", {"status": "failed", "media_id": "stale"}, 0),
+    ],
+)
+def test_generate_when_reference_failed_then_no_submission(child: Mock, backend: str, failure: dict, code: int) -> None:
+    rows = [{"status": "completed" if code else "failed", "identifier": "stale"}]
+    child.side_effect = [reply({**failure, "results": rows}, code), reply({"job_id": "paid"})]
+    with pytest.raises(BackendError, match="exited 1" if code else "failed"):
+        generate("i2i", "cat", backend=backend, images=[URL], wait=False)
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["creation", "creations", "uploads", "results"])
+def test_generate_when_reference_row_refused_then_ignore_identifier(child: Mock, field: str) -> None:
+    row = {"ok": False, "reason": "denied", "identifier": "stale"}
+    child.side_effect = [reply({field: row if field == "creation" else [row]}), reply({"job_id": "paid"})]
+    with pytest.raises(BackendError, match="denied"):
+        generate("i2i", "cat", backend="magnific", images=[URL], wait=False)
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["schema", "quote"])
+def test_generate_when_pollo_prerequisite_refused_then_stop(child: Mock, stage: str) -> None:
+    fields = [{"name": name} for name in ("brand", "model", "input")]
+    schema = {"items": [{"name": "pollo--generate-image", "parameters": fields}]}
+    quote = {"discountCost": 1}
+    (schema if stage == "schema" else quote).update(ok=False, results=[{"status": "failed"}])
+    child.side_effect = [reply(schema), reply({"credit": {"availableCredits": 5}}), reply(quote), reply({"id": "paid"})]
+    with pytest.raises(BackendError, match="failed"):
+        generate("t2i", "cat", backend="pollo", wait=False)
+    assert child.call_count == (1 if stage == "schema" else 3)
+
+
+@pytest.mark.parametrize("failure", [{"success": False}, {"status": "failed"}])
+def test_generate_when_text_refuses_structured_reference_then_stop(child: Mock, failure: dict) -> None:
+    refusal = {"type": "text", "text": json.dumps({**failure, "message": "insufficient credits"})}
+    upload = {"structuredContent": {"identifier": "stale"}, "content": [refusal]}
+    child.side_effect = [reply(upload), reply({"job_id": "paid"})]
+    with pytest.raises(BackendError, match="insufficient credits"):
+        generate("i2i", "cat", backend="magnific", images=[URL], wait=False)
+    child.assert_called_once()
+
+
 @pytest.mark.parametrize("name", ["pollo", "pollo-cli"])
 def test_pollo_when_nested_states_then_wait_for_all(
     child: Mock, name: str, wire: Wire, monkeypatch: pytest.MonkeyPatch
@@ -85,6 +134,14 @@ def test_query_when_no_status_then_retry_and_report_unreadable(child: Mock, wire
     ("backend", "answer"),
     [
         ("higgsfield", {"structuredContent": {"success": False, "message": "insufficient credits"}}),
+        ("higgsfield", {"success": False, "message": "insufficient credits", "content": None}),
+        (
+            "higgsfield",
+            {"success": False, "message": "insufficient credits", "structuredContent": "bad", "content": None},
+        ),
+        ("higgsfield", {"ok": False, "message": "insufficient credits", "content": 1}),
+        ("higgsfield", {"ok": False, "message": "insufficient credits", "content": [{"type": "text"}]}),
+        ("higgsfield", {"structuredContent": {"ok": False, "message": "insufficient credits"}, "content": None}),
         ("higgsfield", {"structuredContent": {"ok": False, "message": "insufficient credits"}}),
         ("higgsfield", {"content": [{"type": "text", "text": '{"ok":false,"message":"insufficient credits"}'}]}),
         ("kling", {"ok": True, "body": {"success": False, "reason": "insufficient credits"}}),
@@ -98,6 +155,13 @@ def test_query_when_structured_refusal_then_report_reason_once(
         query(backend, "t2i:one")
     child.assert_called_once()
     assert not wire.requests
+
+
+@pytest.mark.parametrize("content", [None, 42, "wrong", {}])
+def test_query_when_malformed_content_without_refusal_then_unreadable(child: Mock, content: object) -> None:
+    child.return_value = reply({"content": content, "status": "completed", "url": PREVIEW})
+    assert query("higgsfield", "t2i:one").raw["status"] == "unreadable"
+    assert child.call_count == _http.JOB_ATTEMPTS
 
 
 def test_query_when_one_failed_read_then_recovers(child: Mock, wire: Wire) -> None:
@@ -274,6 +338,25 @@ def test_immediate_batch_saves_only_confirmed_rows(
     child.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"structuredContent": {"message": "policy"}},
+        {"content": [{"type": "text", "text": '{"message":"policy"}'}]},
+        {"content": [{"type": "text", "text": "Not signed in"}]},
+        {"content": None},
+    ],
+)
+def test_query_when_outer_batch_refused_then_save_completed_rows(child: Mock, extra: dict, wire: Wire) -> None:
+    rows = [{"status": "failed", "reason": "policy"}, {"status": "completed", "url": URL}]
+    child.return_value = reply({"success": False, "allTerminal": True, "results": rows, **extra})
+    with pytest.raises(BackendError, match="policy") as error:
+        query("magnific", "t2i:one,two", output="result.png")
+    assert "result.png" in str(error.value) and Path("result.png").read_bytes() == PNG
+    assert [str(r.url) for r in wire.requests] == [URL]
+    child.assert_called_once()
+
+
 def test_magnific_query_error_with_completed_rows(child: Mock, wire: Wire) -> None:
     child.return_value = reply(
         {
@@ -311,6 +394,14 @@ def test_cli_when_batch_reports_failure_then_save_completed_and_exit(
     if wrapped:
         assert "one failure" in message
     child.assert_called_once()
+
+
+def test_query_when_item_refused_then_only_save_its_completed_sibling(child: Mock, wire: Wire) -> None:
+    refused = {"ok": False, "reason": "denied", "status": "completed", "url": PREVIEW}
+    child.return_value = reply({"results": [refused, {"status": "completed", "url": URL}]})
+    with pytest.raises(BackendError, match="denied"):
+        query("magnific", "t2i:one,two", output="result.png")
+    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
 
 
 def test_query_when_only_batch_reports_failure_then_still_report_it(child: Mock) -> None:

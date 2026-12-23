@@ -24,6 +24,22 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return elapsed
 
 
+def test_grok_when_zero_timeout_then_wait_before_single_read(
+    wire: Wire, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUOTIO_API_KEY", "q-key")
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            return httpx.Response(200, json={"request_id": "job"})
+        assert clock == [2.5]
+        return httpx.Response(200, json={"status": "processing"})
+
+    wire.handler = handler
+    assert generate("t2v", "cat", backend="quotio-grok", timeout=0).job_id == "t2v:job"
+    assert len(wire.sent("GET")) == 1
+
+
 @pytest.mark.parametrize("timeout", [1, 3])
 def test_grok_when_status_missing_then_initial_wait_and_retries_share_timeout(
     timeout: int, wire: Wire, clock: list[float], monkeypatch: pytest.MonkeyPatch

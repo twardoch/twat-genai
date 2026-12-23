@@ -147,7 +147,7 @@ class PixverseBackend(CLIBackend):
 
     def lookup(self, job: str, operation: Operation) -> Data:
         kind = "image" if operation.endswith("i") else "video"
-        return run([self.exe, "--json", "task", "status", job, "--type", kind])
+        return run([self.exe, "--json", "task", "status", job, "--type", kind], allow_partial=True)
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:
         kind = "image" if operation.endswith("i") else "video"

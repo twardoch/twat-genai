@@ -91,4 +91,4 @@ class PolloCLIBackend(CLIBackend):
         return [self.exe, "--json", "generate", "create", *args]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run([self.exe, "--json", "generate", "get", job])
+        return run([self.exe, "--json", "generate", "get", job], allow_partial=True)

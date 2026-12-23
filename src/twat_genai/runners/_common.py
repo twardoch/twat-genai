@@ -198,6 +198,17 @@ def default_output(prompt: str, prefix: str = "") -> str:
     return f"{prefix}{slug}.png"
 
 
+def enhancer_weights(args: argparse.Namespace) -> list[Path]:
+    """Protect the same inputs the isolated Qwen PE script will read."""
+    if not args.enhance:
+        return []
+    from qwen_pe import model_files
+
+    weights = model_files(args.command)
+    require_weights(weights, "qwen-pe", "--mode", args.command)
+    return weights
+
+
 def enhance_prompt(args: argparse.Namespace) -> dict[str, Any]:
     script = Path(__file__).with_name("qwen_pe.py")
     cmd = ["uv", "run", "--script", str(script), args.command, f"--prompt={args.prompt}"]

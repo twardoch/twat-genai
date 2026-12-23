@@ -30,7 +30,9 @@ def _text(value: bytes | str | None) -> str:
     return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
 
 
-def run(args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Data | None = None) -> Data:
+def run(
+    args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Data | None = None, allow_partial: bool = False
+) -> Data:
     """Never replay a command, even when shutdown hangs after a complete answer."""
     exe = args[0]
     hint = {
@@ -73,12 +75,12 @@ def run(args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Dat
         return {}
     error_type: type[BackendError] = _http.ReadError
     try:
-        data = decode(out, exe)
+        data = decode(out, exe, allow_partial=allow_partial)
         if not problem or (problem == "timed out" and data):
             return data
-        if exe == "mcx-tobyflow" and data.get("status") in TOBY_TERMINAL:
+        if allow_partial and exe == "mcx-tobyflow" and data.get("status") in TOBY_TERMINAL:
             return data
-        if batch_field(data):
+        if allow_partial and batch_field(data):
             return {**data, "error": data.get("error") or err or problem}
         if status(data, frozenset(), FAILED_STATES | {"fail"}).outcome == "failed":
             error_type = BackendError
@@ -196,10 +198,10 @@ class CLIBackend(Backend):
         """Do any free preparation, returning the sole generation command."""
 
     def submit(self, args: list[str], timeout: float = 120) -> Data:
-        return run(args, paid=True, timeout=timeout)
+        return run(args, paid=True, timeout=timeout, allow_partial=True)
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        return run(command(self.exe, self.status_tool, {self.status_field: job}))
+        return run(command(self.exe, self.status_tool, {self.status_field: job}), allow_partial=True)
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:  # noqa: ARG002
         return job_ids(data)

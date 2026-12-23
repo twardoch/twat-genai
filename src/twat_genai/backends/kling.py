@@ -110,7 +110,7 @@ class KlingBackend(CLIBackend):
         if not value or value.startswith("-"):
             msg = "Invalid Kling generation ID"
             raise BackendError(msg)
-        return run([self.exe, "query_tasks", value, "--quiet"])
+        return run([self.exe, "query_tasks", value, "--quiet"], allow_partial=True)
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:  # noqa: ARG002
         if str(data.get("status", "")).lower() == "partial_completed":

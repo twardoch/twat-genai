@@ -219,6 +219,15 @@ def test_service_when_help_or_invalid_then_no_tool_run(run, flag, expected):
         child.assert_not_called()
 
 
+@pytest.mark.parametrize(("entry", "prefix"), [(cli.main, ["local"]), (cli.cmd_local, [])])
+def test_local_when_help_after_separator_then_forward_literally(run, entry, prefix):
+    args = ("t2i", "--prompt", "oak", "--", "--help")
+    with patch("twat_genai.backends.local.run_local", return_value=23) as runner:
+        code, _, err = run(*prefix, "qwen-gguf", *args, entry=entry)
+    assert code == 23, err
+    runner.assert_called_once_with("qwen-gguf", args)
+
+
 def test_scripts_when_declared_then_match_the_verbs():
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]
     verbs = {name.removeprefix("twat-genai-"): target for name, target in project["scripts"].items()}

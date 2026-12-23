@@ -19,6 +19,7 @@ from _common import (
     add_bool,
     default_output,
     enhance_prompt,
+    enhancer_weights,
     model_status,
     require_weights,
     run_cli,
@@ -128,18 +129,18 @@ def main() -> int:
     weights = model_files()
     if not args.dry_run:
         require_weights(weights, "qwen-mlx")
-    if args.enhance and not args.dry_run:
-        result = enhance_prompt(args)
-        args.prompt = result["rewritten_prompt"]
-        if args.width == args.height == 768 and result.get("wh_ratio"):
-            args.width, args.height = suggested_dimensions(result["wh_ratio"])
     args.output = args.output or default_output(args.prompt, "qwen21-joy-4bit-")
     if args.dry_run:
         print(shlex.join(build_command(args)))
         return 0
     env = os.environ.copy()
     env.setdefault("HF_HOME", str(ROOT / "_hf_cache"))
-    with staged_output(args.output, args.overwrite, args.image, *weights) as temp:
+    with staged_output(args.output, args.overwrite, args.image, *weights, *enhancer_weights(args)) as temp:
+        if args.enhance:
+            result = enhance_prompt(args)
+            args.prompt = result["rewritten_prompt"]
+            if args.width == args.height == 768 and result.get("wh_ratio"):
+                args.width, args.height = suggested_dimensions(result["wh_ratio"])
         subprocess.run(build_command(args, temp), check=True, env=env)  # noqa: S603 - pinned MFLUX argv
     print(args.output)
     return 0
