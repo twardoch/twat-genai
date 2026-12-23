@@ -1,323 +1,110 @@
 # this_file: pyproject.toml
-# this_project: twat_genai
-# Build System Configuration
-# -------------------------
-# Specifies the build system and its requirements for packaging the project
-# Specifies the build backend and its requirements for building the package
 [build-system]
-requires = [
-  "hatchling>=1.27.0", # Core build backend for Hatch
-  "hatch-vcs>=0.4.0",  # Version Control System plugin for Hatch
+requires = ["hatchling>=1.27.0", "hatch-vcs>=0.4.0"]
+build-backend = "hatchling.build"
 
-]
-build-backend = "hatchling.build" # Use Hatchling as the build backend
-
-# Wheel build configuration
-# Specifies which packages to include in the wheel distribution
-[tool.hatch.build.targets.wheel]
-packages = ["src/twat_genai"]
-
-# Project Metadata Configuration
-# ------------------------------
-# Comprehensive project description, requirements, and compatibility information
 [project]
 name = "twat-genai"
-dynamic = ["version"] # Version is determined dynamically from VCS
-description = ""
+dynamic = ["version"]
+description = "One interface to image and video generation backends, part of the twat framework"
 readme = "README.md"
-requires-python = ">=3.10" # Minimum Python version required
+requires-python = ">=3.12"
 license = "MIT"
-keywords = []
+keywords = ["generative-ai", "image-generation", "video-generation", "fal", "twat"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Programming Language :: Python",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: Implementation :: CPython",
-  "Programming Language :: Python :: Implementation :: PyPy",
+  "Programming Language :: Python :: 3.13",
 ]
-# Runtime Dependencies
-# -------------------
-# External packages required for the project to function
 dependencies = [
-  "fal-client>=0.5.9",     # FAL.ai client for AI operations
-  "fire>=0.5.0",           # For building command-line interfaces (used by superres CLI)
-  "httpx>=0.28.1",         # HTTP client library
-  "dotenv>=0.9.9",         # Environment variable management
-  "loguru>=0.7.3",         # Logging library
-  "numpy>=2.2.4",          # Numerical computing library
-  "Pillow>=11.2.1",        # Image processing library
-  "pydantic>=2.11.3",      # Data validation using Python type annotations
-  "python-slugify>=8.0.4", # Text slugification library
-  "requests>=2.31.0",      # HTTP library (used by superres API client)
-  "rich>=13.7.0",          # For rich text and beautiful formatting in the terminal (used by superres CLI)
-  "tqdm>=4.67.1",          # Fast, extensible progress bar (used by superres)
-  "twat>=1.8.1",           # Main twat package
-  "twat-image>=1.8.1",     # Image handling functionality
-  "twat-fs>=2.7.5",        # File system handling functionality
-  "twat-os>=2.7.5",        # OS/path handling functionality
-  "webcolors>=24.11.1",    # Color name and value conversion
-
+  "fire>=0.7.0",
+  "httpx>=0.28.1",
+  "loguru>=0.7.3",
+  "python-slugify>=8.0.4",
 ]
 
-# Project Authors
-# ---------------
 [[project.authors]]
 name = "Adam Twardoch"
 email = "adam+github@twardoch.com"
 
-# Project URLs
-# ------------
-# Links to project resources for documentation, issues, and source code
+[project.optional-dependencies]
+fal = [
+  "fal-client>=0.5.9", # uploads of local input images
+  "Pillow>=11.2.1",    # upscaling and outpainting inputs
+  "twat-os>=2.7.5",    # location of a personal LoRA library
+]
+# The openai and gemini backends call REST APIs through httpx, so they need no SDK.
+openai = []
+gemini = []
+# Runtimes for local backends; none is registered yet.
+local = []
+all = ["twat-genai[fal,openai,gemini,local]"]
+test = ["pytest>=8.3.4", "pytest-cov>=6.0.0", "Pillow>=11.2.1"]
+dev = ["pre-commit>=4.1.0", "ruff>=0.9.6", "mypy>=1.15.0"]
+
 [project.urls]
 Documentation = "https://github.com/twardoch/twat-genai#readme"
 Issues = "https://github.com/twardoch/twat-genai/issues"
 Source = "https://github.com/twardoch/twat-genai"
 
-# Command-Line Scripts
-# ---------------------
-# Entry points for command-line executables installed with the package
 [project.scripts]
 twat-genai = "twat_genai.__main__:main"
-twat-genai-image = "twat_genai.__main__:cmd_image"
-twat-genai-video = "twat_genai.__main__:cmd_video"
-twat-genai-list-providers = "twat_genai.__main__:cmd_list_providers"
-twat-genai-list-models = "twat_genai.__main__:cmd_list_models"
+twat-genai-generate = "twat_genai.__main__:cmd_generate"
+twat-genai-backends = "twat_genai.__main__:cmd_backends"
+twat-genai-models = "twat_genai.__main__:cmd_models"
+twat-genai-query = "twat_genai.__main__:cmd_query"
 twat-genai-version = "twat_genai.__main__:cmd_version"
 
-# Twat Plugin Registration
-# -----------------------
-# Registers this package as a plugin for the twat ecosystem
 [project.entry-points."twat.plugins"]
 genai = "twat_genai"
 
-# Version configuration using VCS (Git)
+[tool.hatch.build.targets.wheel]
+packages = ["src/twat_genai"]
+
 [tool.hatch.version]
 source = "vcs"
 
 [tool.hatch.version.raw-options]
 version_scheme = "release-branch-semver"
 
-# VCS hook configuration for version file generation
 [tool.hatch.build.hooks.vcs]
 version-file = "src/twat_genai/__version__.py"
 
-# Default development environment configuration
-[tool.hatch.envs.default]
-dependencies = [
-  "pytest",         # Testing framework
-  "pytest-cov",     # Coverage reporting
-  "pytest-mock",    # Mocking support
-  "pytest-asyncio", # Async test support
-  "mypy>=1.15.0",   # Static type checker
-  "ruff>=0.9.6",    # Fast Python linter
+# No provider SDK here: the suite must pass with core dependencies plus Pillow.
+[tool.hatch.envs.hatch-test]
+extra-dependencies = ["Pillow>=11.2.1"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+  "error",
+  "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:fire", # Fire 0.7 on Python 3.14
 ]
 
-# Scripts available in the default environment
-[tool.hatch.envs.default.scripts]
-test = "pytest {args:tests}"
-test-cov = "pytest --cov-report=term-missing --cov-config=pyproject.toml --cov=src/twat_genai --cov=tests {args:tests}"
-type-check = "mypy src/twat_genai tests"
-lint = ["ruff check src/twat_genai tests", "ruff format src/twat_genai tests"]
-
-# Python version matrix for testing
-[[tool.hatch.envs.all.matrix]]
-python = ["3.10", "3.11", "3.12"]
-
-# Linting environment configuration
-[tool.hatch.envs.lint]
-detached = true # Run in isolated environment
-dependencies = [
-  "mypy>=1.15.0", # Static type checker
-  "ruff>=0.9.6",  # Fast Python linter
-
-]
-
-# Linting environment scripts
-[tool.hatch.envs.lint.scripts]
-typing = "mypy --install-types --non-interactive {args:src/twat_genai tests}"
-style = ["ruff check {args:.}", "ruff format {args:.}"]
-fmt = ["ruff format {args:.}", "ruff check --fix {args:.}"]
-all = ["style", "typing"]
-
-# Ruff (linter) configuration
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 120
+extend-exclude = ["src/twat_genai/__version__.py"]
 
-# Ruff lint rules configuration
 [tool.ruff.lint]
-select = [
-  "A",
-  "ARG",
-  "B",
-  "C",
-  "DTZ",
-  "E",
-  "EM",
-  "F",
-  "FBT",
-  "I",
-  "ICN",
-  "ISC",
-  "N",
-  "PLC",
-  "PLE",
-  "PLR",
-  "PLW",
-  "Q",
-  "RUF",
-  "S",
-  "T",
-  "TID",
-  "UP",
-  "W",
-  "YTT",
-]
+select = ["A", "ARG", "B", "C4", "DTZ", "E", "EM", "F", "I", "ICN", "ISC", "N", "PLC", "PLE", "PLW", "Q", "RUF", "S", "SIM", "T10", "TID", "UP", "W", "YTT"]
 ignore = [
-  "ARG001",
-  "ARG002",
-  "ARG004",
-  "ARG005",
-  "B904",
-  "C901",
-  "DTZ005",
-  "E501",
-  "F401",
-  "F811",
-  "FBT001",
-  "FBT002",
-  "FBT003",
-  "I001",
-  "ISC001",
-  "N803",
-  "PLR0911",
-  "PLR0912",
-  "PLR0913",
-  "PLR0915",
-  "PLR2004",
-  "PLC0415",
-  "PLW1510",
-  "S311",
-  "S603",
-  "S607",
-  "T201",
+  "E501",    # the formatter handles line length
+  "ISC001",  # conflicts with the formatter
+  "PLC0415", # imports inside functions keep start-up and core installs light
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
+"tests/*" = ["ARG", "EM", "S"]
 
 [tool.mypy]
-python_version = "3.10"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_no_return = true
-warn_unreachable = true
+python_version = "3.12"
+strict = true
+disallow_untyped_decorators = false # Fire has no type information
+files = ["src/twat_genai"]
 
-# Coverage.py configuration for test coverage
 [tool.coverage.run]
-source_pkgs = ["twat_genai", "tests"]
+source_pkgs = ["twat_genai"]
 branch = true
-parallel = true
-omit = ["src/twat_genai/__about__.py"]
-
-# Coverage path mappings
-[tool.coverage.paths]
-twat_genai = ["src/twat_genai", "*/twat-genai/src/twat_genai"]
-tests = ["tests", "*/twat-genai/tests"]
-
-# Coverage report configuration
-[tool.coverage.report]
-exclude_lines = ["no cov", "if __name__ == .__main__.:", "if TYPE_CHECKING:"]
-
-# Optional dependencies
-[project.optional-dependencies]
-test = [
-  "pytest>=8.3.4",
-  "pytest-cov>=6.0.0",
-  "pytest-xdist>=3.6.1",                # For parallel test execution
-  "pytest-benchmark[histogram]>=5.1.0", # For performance testing
-  "pytest-mock",                        # Mocking support
-  "pytest-asyncio",                     # Async test support
-
-]
-dev = [
-  "pre-commit>=4.1.0", # Git pre-commit hooks
-  "ruff>=0.9.6",       # Fast Python linter
-  "mypy>=1.15.0",      # Static type checker
-
-]
-
-docs = [
-  "mkdocs>=1.6.0",
-  "mkdocs-material>=9.5.0",
-  "mkdocstrings[python]>=0.27.0",
-]
-all = [
-  "fal-client>=0.5.9",     # FAL.ai client
-  "httpx>=0.28.1",         # HTTP client
-  "numpy>=2.2.3",          # Numerical computing
-  "Pillow>=11.1.0",        # Image processing
-  "pydantic>=2.10.6",      # Data validation
-  "python-slugify>=8.0.4", # Text slugification
-  "twat>=1.8.1",           # Main package
-  "twat-image>=1.8.1",     # Image handling
-  "twat-os>=1.8.1",        # OS/path handling
-  "webcolors>=24.11.1",    # Color utilities
-
-]
-
-# Test environment configuration
-[tool.hatch.envs.test]
-dependencies = [".[test]"]
-
-# Test environment scripts
-[tool.hatch.envs.test.scripts]
-test = "python -m pytest -n auto {args:tests}"
-test-cov = "python -m pytest -n auto --cov-report=term-missing --cov-config=pyproject.toml --cov=src/twat_genai --cov=tests {args:tests}"
-bench = "python -m pytest -v -p no:briefcase tests/test_benchmark.py --benchmark-only"
-bench-save = "python -m pytest -v -p no:briefcase tests/test_benchmark.py --benchmark-only --benchmark-json=benchmark/results.json"
-
-# Pytest configuration
-[tool.pytest.ini_options]
-markers = [
-  "benchmark: marks tests as benchmarks (select with '-m benchmark')",
-  "unit: mark a test as a unit test",
-  "integration: mark a test as an integration test",
-  "slow: marks tests as slow (select with '-m slow')",
-  "online: marks tests that require internet access",
-  "requires_api_key: marks tests that require API keys",
-]
-addopts = "-v -p no:briefcase"
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
-asyncio_mode = "auto"
-
-# Pytest-benchmark configuration
-[tool.pytest-benchmark]
-min_rounds = 100
-min_time = 0.1
-histogram = true
-storage = "file"
-save-data = true
-compare = [
-  "min",    # Minimum time
-  "max",    # Maximum time
-  "mean",   # Mean time
-  "stddev", # Standard deviation
-  "median", # Median time
-  "iqr",    # Inter-quartile range
-  "ops",    # Operations per second
-  "rounds", # Number of rounds
-
-]
+omit = ["src/twat_genai/__version__.py"]

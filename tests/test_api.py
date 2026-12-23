@@ -1,0 +1,112 @@
+# this_file: tests/test_api.py
+"""The contract: validation, the registry table and request building."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import twat_genai
+from twat_genai import Backend, BackendError, MediaResult, api, generate, get_backend, list_backends, list_models, query
+from twat_genai.backends import registry
+
+
+class Recorder(Backend):
+    """Stores the request it was given."""
+
+    name = "recorder"
+    route = "local"
+    operations = frozenset({"t2i", "i2i"})
+    request = None
+
+    def models(self):
+        return [{"id": "tape"}]
+
+    def generate(self, request):
+        type(self).request = request
+        return MediaResult(self.name, request.operation)
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    monkeypatch.setitem(
+        registry.BACKENDS, "recorder", registry.BackendSpec("unused:Unused", "local", Recorder.operations)
+    )
+    monkeypatch.setattr(api, "get_backend", lambda name: Recorder())
+    Recorder.request = None
+    return Recorder
+
+
+@pytest.mark.parametrize("name", sorted(registry.BACKENDS))
+def test_registry_when_class_is_imported_then_table_matches_it(name):
+    backend, spec = get_backend(name), registry.BACKENDS[name]
+    assert (backend.name, backend.route, backend.operations) == (name, spec.route, spec.operations)
+    assert all(model["id"] for model in backend.models()), "every model needs an id"
+
+
+def test_list_backends_when_filtered_then_only_matching():
+    assert [entry["name"] for entry in list_backends()] == sorted(registry.BACKENDS)
+    assert [entry["name"] for entry in list_backends("t2v")] == ["chutes"]
+    assert list_backends("t2v")[0]["operations"] == ["t2i", "i2i", "t2v", "i2v"]
+    with pytest.raises(BackendError, match="Unknown operation"):
+        list_backends("t2x")
+
+
+def test_get_backend_when_unknown_then_error_lists_names():
+    with pytest.raises(BackendError, match="chutes, fal, gemini, openai"):
+        get_backend("nope")
+
+
+@pytest.mark.parametrize(
+    ("operation", "prompt", "backend", "message"),
+    [
+        ("t2x", "a", "recorder", "Unknown operation"),
+        ("t2i", "a", "nope", "Unknown backend"),
+        ("t2v", "a", "recorder", "does not support t2v; it supports: i2i, t2i"),
+        ("t2i", " \n", "recorder", "prompt is empty"),
+        ("i2i", "a", "recorder", "at least one input image"),
+    ],
+)
+def test_generate_when_invalid_then_backend_is_not_called(recorder, operation, prompt, backend, message):
+    with pytest.raises(BackendError, match=message):
+        generate(operation, prompt, backend=backend)
+    assert recorder.request is None
+
+
+def test_generate_when_valid_then_request_is_normalised(recorder):
+    generate("i2i", "a", backend="recorder", images="one.png", output="out", model="m", dry_run=True, seed=3)
+    request = recorder.request
+    assert request.images == ("one.png",), "a single string is one image, not characters"
+    assert (request.output, request.model, request.dry_run) == (Path("out"), "m", True)
+    assert dict(request.params) == {"seed": 3}
+    generate("i2i", "a", backend="recorder", images=[Path("a.png"), "b.png"])
+    assert recorder.request.images == ("a.png", "b.png")
+
+
+def test_generate_when_output_exists_then_refused_before_paying(recorder, tmp_path):
+    taken = tmp_path / "taken.png"
+    taken.write_bytes(b"old")
+    with pytest.raises(BackendError, match="Output exists"):
+        generate("t2i", "a", backend="recorder", output=taken)
+    assert recorder.request is None
+    generate("t2i", "a", backend="recorder", output=taken, overwrite=True)
+    assert recorder.request is not None
+
+
+def test_generate_when_output_folder_is_impossible_then_refused_before_paying(recorder, tmp_path):
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(BackendError, match="Cannot create output folder"):
+        generate("t2i", "a", backend="recorder", output=tmp_path / "file" / "x.png")
+    assert recorder.request is None
+
+
+def test_list_models_and_query(recorder):
+    assert list_models("recorder") == [{"id": "tape"}]
+    with pytest.raises(BackendError, match="no resumable jobs"):
+        query("recorder", "42")
+
+
+def test_package_when_imported_then_exports_exist():
+    assert all(hasattr(twat_genai, name) for name in twat_genai.__all__)
+    assert twat_genai.__version__[0].isdigit()

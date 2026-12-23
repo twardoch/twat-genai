@@ -1,30 +1,72 @@
 # this_file: tests/conftest.py
-"""Pytest fixtures for twat-genai tests."""
+"""Offline fixtures: no test can reach the network, wait, or see a real API key."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from io import BytesIO
+
+import httpx
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+
+from twat_genai.backends import _http
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 4
+KEYS = (
+    "FAL_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "CHUTES_API_KEY",
+    "CHUTES_API_TOKEN",
+    "TWAT_GENAI_LORA_LIB",
+)
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+class Wire:
+    """Routes backend HTTP to ``handler`` and records every request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.handler: Handler | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert self.handler is not None, f"Unexpected network call: {request.method} {request.url}"
+        return self.handler(request)
+
+    def sent(self, method: str) -> list[httpx.Request]:
+        """Return the recorded requests with one method."""
+        return [request for request in self.requests if request.method == method]
+
+
+@pytest.fixture(autouse=True)
+def wire(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Wire:
+    """Isolate each test from the network, the clock, real keys and the working directory."""
+    recorder = Wire()
+    transport = httpx.MockTransport(recorder)
+    monkeypatch.setattr(_http, "new_client", lambda timeout: httpx.Client(transport=transport, follow_redirects=True))
+    monkeypatch.setattr(_http, "sleep", lambda seconds: None)
+    for key in KEYS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return recorder
 
 
 @pytest.fixture
-def mock_fal_api_client(mocker):
-    """Provides a mocked instance of FalApiClient."""
-    # Mock the class itself
-    mock_client_class = mocker.patch("twat_genai.engines.fal.client.FalApiClient", autospec=True)
-
-    # Create an instance of the mock class
-    mock_instance = mock_client_class.return_value
-
-    # Mock async methods used by FALEngine
-    mock_instance.upload_image = AsyncMock(return_value="https://fake.fal.ai/uploaded_image.jpg")
-    mock_instance.process_upscale = AsyncMock(return_value=MagicMock())  # Return dummy ImageResult mock
-    mock_instance.process_outpaint = AsyncMock(return_value=MagicMock())  # Return dummy ImageResult mock
-    # Add mocks for process_tti, process_i2i etc. if FALEngine calls those directly later
-
-    # Mock static method (if needed directly in tests)
-    # We mock the class, so staticmethod should be mocked too, but can override
-    # mocker.patch("twat_genai.engines.fal.client.FalApiClient.extract_image_info", return_value={...})
-
-    return mock_instance
+def png_file(tmp_path) -> str:
+    """Write a file that looks like a PNG and return its path."""
+    path = tmp_path / "input.png"
+    path.write_bytes(PNG)
+    return str(path)
 
 
-# Add other common fixtures here if needed
+def real_png(width: int, height: int, color: object = "red", mode: str = "RGB") -> bytes:
+    """Encode a real image with Pillow."""
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new(mode, (width, height), color).save(buffer, "PNG")
+    return buffer.getvalue()
