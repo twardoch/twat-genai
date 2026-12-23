@@ -200,7 +200,7 @@ def _write_item(item: str | bytes | Path, stream: BinaryIO) -> str:
     return download(item, stream, limit=MAX_OUTPUT_BYTES, timeout=_http.WRITE_TIMEOUT)
 
 
-def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count: int) -> Path:
+def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count: int, *, verify_video: bool) -> Path:
     folder = output_path(request, ".tmp", index=index, count=count).parent
     folder.mkdir(parents=True, exist_ok=True)  # for backends called without the api module
     descriptor, name = tempfile.mkstemp(dir=folder, prefix=".twat-genai-", suffix=".part")
@@ -210,7 +210,11 @@ def _save_one(item: str | bytes | Path, request: MediaRequest, index: int, count
             declared = _write_item(item, stream)
             stream.seek(0)
             head = stream.read(16)
-        mime = sniff_mime(head) or declared
+        detected = sniff_mime(head)
+        if verify_video and (len(head) < 12 or not detected or not detected.startswith("video/")):
+            msg = "Expected video in MP4, MOV or WebM format"
+            raise BackendError(msg)
+        mime = detected or declared
         if not head or (
             mime not in ("", "application/octet-stream") and not mime.startswith(("image/", "video/", "audio/"))
         ):
@@ -231,6 +235,7 @@ def save_media(
     *,
     job_id: str | None = None,
     raw: Mapping[str, Any] | None = None,
+    verify_video: bool = False,
 ) -> tuple[tuple[Path, ...], tuple[str, ...]]:
     """Save URLs, data URIs, local paths or raw bytes, and return ``(files, urls)`` for the result.
 
@@ -249,7 +254,7 @@ def save_media(
     files: list[Path] = []
     for index, item in enumerate(items, start=1):
         try:
-            files.append(_save_one(item, request, index, len(items)))
+            files.append(_save_one(item, request, index, len(items), verify_video=verify_video))
         except (BackendError, OSError) as err:
             facts = [f"Generation finished, but output {index} was not saved: {err}"]
             facts += [f"Job: {job_id}"] if job_id else []

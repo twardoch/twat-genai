@@ -15,6 +15,15 @@ from twat_genai.backends import _http, _secrets
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 4
 KEYS = (
+    "ARLIAI_API_KEY",
+    "ARLIAI_API_TOKEN",
+    "MODELSLAB_API_KEY",
+    "POE_API_KEY",
+    "POLLINATIONS_API_KEY",
+    "POLLINATIONS_API_TOKEN",
+    "POLLINATIONS_ENTER_API_KEY",
+    "QUOTIO_API_KEY",
+    "TWAT_QUOTIO_BASE_URL",
     "FAL_KEY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -31,7 +40,6 @@ class Wire:
     """Routes backend HTTP to ``handler`` and records every request."""
 
     def __init__(self) -> None:
-        self.allowed_cli: list[str] | None = None
         self.requests: list[httpx.Request] = []
         self.handler: Handler | None = None
 
@@ -64,10 +72,8 @@ _LAUNCH = {
 }
 
 
-def _guard_child(event: str, args: tuple[object, ...]) -> None:
+def _guard_child(event: str, _args: tuple[object, ...]) -> None:
     if _active is None or event not in _LAUNCH:
-        return
-    if event == "subprocess.Popen" and args[0] == sys.executable and args[1] == _active.allowed_cli:
         return
     raise AssertionError(f"Test tried to start a child process via {event}; mock the launcher")
 

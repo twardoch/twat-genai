@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from twat_genai.backends._secrets import redact
+from twat_genai.backends._secrets import SECRETS, redact
 from twat_genai.backends.base import BackendError
 
 READ_ATTEMPTS = 3
@@ -27,6 +27,14 @@ MAYBE_ACCEPTED = "The job may have been accepted: check your account before subm
 
 class ReadError(BackendError):
     """A temporary read failure that persisted through all attempts."""
+
+
+class HTTPStatusError(BackendError):
+    """A non-transient client error, such as an unavailable model."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def new_client(timeout: float) -> httpx.Client:
@@ -49,12 +57,13 @@ def _check(response: httpx.Response, url: str, *, reading: bool = False, include
         return
     error = ReadError if reading and response.status_code in RETRY_STATUSES else BackendError
     msg = f"{_place(url)} answered HTTP {response.status_code}"
-    if not include_body:
-        raise error(msg)
-    with suppress(httpx.HTTPError):
-        response.read()
-        detail = redact(response.text.strip())[:ERROR_CHARS]
-        msg += f": {detail or response.reason_phrase}"
+    if include_body:
+        with suppress(httpx.HTTPError):
+            response.read()
+            detail = redact(response.text.strip())[:ERROR_CHARS]
+            msg += f": {detail or response.reason_phrase}"
+    if response.is_client_error and response.status_code not in RETRY_STATUSES:
+        raise HTTPStatusError(msg, response.status_code)
     raise error(msg)
 
 
@@ -72,11 +81,18 @@ def parse_json(response: httpx.Response) -> dict[str, Any]:
 
 def post(url: str, *, headers: Mapping[str, str], timeout: float = WRITE_TIMEOUT, **kwargs: Any) -> httpx.Response:
     """POST exactly once. Pass ``json=``, or ``data=`` and ``files=``, as for httpx."""
+    return submit("POST", url, headers=headers, timeout=timeout, **kwargs)
+
+
+def submit(
+    method: str, url: str, *, headers: Mapping[str, str], timeout: float = WRITE_TIMEOUT, **kwargs: Any
+) -> httpx.Response:
+    """Send a paid request once, including providers that generate via GET."""
     try:
-        logger.debug(f"POST {_place(url)}")
+        logger.debug(f"{method} {_place(url)}")
         with new_client(timeout) as client:
-            # A redirected POST would be a second submission.
-            response = client.post(url, headers=dict(headers), follow_redirects=False, **kwargs)
+            # A redirect would be a second submission.
+            response = client.request(method, url, headers=dict(headers), follow_redirects=False, **kwargs)
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as err:
         msg = f"Invalid endpoint URL ({err}); nothing was submitted"
         raise BackendError(msg) from err
@@ -130,9 +146,15 @@ def _stream(
     json: Any,
     deadline: float | None,
 ) -> Iterator[httpx.Response]:
-    """Close redirects without buffering their bodies. Never forward a body or foreign credentials."""
-    origin = target = httpx.URL(url)
+    """Close redirects without buffering their bodies. Never forward a body or caller credentials."""
+    target = httpx.URL(url)
     for _ in range(client.max_redirects + 1):
+        # httpx logs URLs, including redirect targets and provider-supplied media links.
+        values = {target.username, target.password, *target.path.split("/")}
+        values.update(value for _, value in target.params.multi_items())
+        if SECRETS.intersection(values):
+            msg = "Refusing a URL containing an API credential"
+            raise BackendError(msg)
         timeout = remaining(deadline) if deadline is not None else client.timeout
         with client.stream(
             method, target, headers=headers, json=json, timeout=timeout, follow_redirects=False
@@ -141,8 +163,7 @@ def _stream(
                 yield response
                 return
             target = response.next_request.url
-            if (target.scheme, target.netloc) != (origin.scheme, origin.netloc):
-                headers = None
+            headers = None
     msg = f"Too many redirects from {_place(url)}"
     raise BackendError(msg)
 
@@ -203,7 +224,33 @@ def get_json(
     return read(url, load, headers=headers, timeout=timeout, method=method, json=json)
 
 
-def poll[T](check: Callable[[], T | None], *, timeout: float, interval: float = 2.0) -> T | None:
+def model_list(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = READ_TIMEOUT,
+    method: str = "GET",
+    json: Any = None,
+) -> list[Any]:
+    """Read a provider catalogue, either an array or a data envelope."""
+
+    def load(response: httpx.Response) -> list[Any]:
+        response.read()
+        try:
+            value = response.json()
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            value = value.get("data")
+        if not isinstance(value, list):
+            msg = f"{response.request.url.host} did not return a model list"
+            raise BackendError(msg)
+        return value
+
+    return read(url, load, headers=headers, timeout=timeout, method=method, json=json)
+
+
+def poll[T](check: Callable[[], T | None], *, timeout: float, interval: float | Callable[[], float] = 2.0) -> T | None:
     """Call ``check`` until it returns a value. None means a timeout or temporary outage.
 
     ``check`` returns None while the job runs and raises `BackendError` when it fails.
@@ -220,4 +267,4 @@ def poll[T](check: Callable[[], T | None], *, timeout: float, interval: float = 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
-        sleep(min(interval, remaining))
+        sleep(min(interval() if callable(interval) else interval, remaining))

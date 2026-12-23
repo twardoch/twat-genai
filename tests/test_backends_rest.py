@@ -241,3 +241,80 @@ def test_generate_when_key_is_missing_then_variable_is_named(wire, backend):
     with pytest.raises(BackendError, match=r"No API key\. Set \w+_KEY"):
         generate("t2i", "a", backend=backend)
     assert wire.requests == []
+
+
+def test_openai_when_inpainting_then_multipart_edit_and_saved_image(wire, monkeypatch, png_file, tmp_path):
+    mask = tmp_path / "mask.png"
+    mask.write_bytes(PNG + b"mask")
+    monkeypatch.setenv("OPENAI_API_KEY", "edit-key")
+    wire.handler = answer(data=[{"b64_json": B64}])
+    result = generate("i2i", "draw a kite", backend="openai", images=png_file, mask=mask, quality="high")
+    (sent,) = wire.requests
+    assert sent.url.path == "/v1/images/edits"
+    assert sent.headers["authorization"] == "Bearer edit-key"
+    assert b'name="image"; filename="input.png"' in sent.content and PNG in sent.content
+    assert b'name="mask"; filename="mask.png"' in sent.content and mask.read_bytes() in sent.content
+    for field in (b"gpt-image-1", b"draw a kite", b"high"):
+        assert field in sent.content
+    assert result.files[0].read_bytes() == PNG
+
+
+def test_openai_when_mask_invalid_or_edit_preview_then_no_request(wire, png_file):
+    with pytest.raises(BackendError, match="mask"):
+        generate("t2i", "test", backend="openai", mask=png_file, dry_run=True)
+    with pytest.raises(BackendError, match="Cannot read input"):
+        generate("i2i", "test", backend="openai", images=png_file, mask="missing.png", dry_run=True)
+    url = "https://cdn.test/image.png"
+    raw = generate("i2i", "test", backend="openai", images=url, mask=png_file, dry_run=True).raw
+    assert raw["url"].endswith("/images/edits")
+    assert raw["payload"]["image"] == url and raw["payload"]["mask"] == png_file
+    assert not wire.requests
+
+
+def test_gemini_when_relighting_then_labelled_images_and_script_defaults(wire, monkeypatch, png_file, tmp_path):
+    second = tmp_path / "lighting.jpg"
+    second.write_bytes(b"\xff\xd8\xff\xe0")
+    monkeypatch.setenv("GEMINI_API_KEY", "relight-key")
+    wire.handler = gemini_answer({"inlineData": {"mimeType": "image/png", "data": B64}})
+    result = generate("i2i", "use warm light", backend="gemini", images=[png_file, second], relight=True)
+    (sent,) = wire.requests
+    assert sent.url.path.endswith("/models/gemini-3.1-flash-image:generateContent")
+    payload = body(sent)
+    first, subject, second_label, reference, prompt = payload["contents"][0]["parts"]
+    assert first["text"] == "Image 1: subject whose identity and pose must be preserved"
+    assert second_label["text"] == "Image 2: lighting and color reference only"
+    assert [part["inlineData"]["mimeType"] for part in (subject, reference)] == ["image/png", "image/jpeg"]
+    assert prompt == {"text": "use warm light"}
+    assert payload["generationConfig"] == {
+        "responseModalities": ["IMAGE", "TEXT"],
+        "imageConfig": {"imageSize": "4K", "aspectRatio": "9:16"},
+        "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+    }
+    assert result.files[0].read_bytes() == PNG
+
+
+def test_gemini_when_relight_preview_then_no_fetch_or_thinking_for_pro(wire, png_file):
+    raw = generate(
+        "i2i",
+        "test",
+        backend="gemini",
+        images=[png_file, "https://cdn.test/light"],
+        relight=True,
+        model="pro3",
+        aspect="4:3",
+        quality="2k",
+        thinking="HIGH",
+        dry_run=True,
+    ).raw
+    assert raw["payload"]["generationConfig"] == {
+        "responseModalities": ["IMAGE", "TEXT"],
+        "imageConfig": {"imageSize": "2K", "aspectRatio": "4:3"},
+    }
+    assert not wire.requests
+
+
+@pytest.mark.parametrize(("count", "params"), [(1, {}), (3, {}), (2, {"quality": "8K"}), (2, {"thinking": "off"})])
+def test_gemini_when_relight_invalid_then_no_request(wire, png_file, count, params):
+    with pytest.raises(BackendError, match=r"two images|quality|thinking"):
+        generate("i2i", "test", backend="gemini", images=[png_file] * count, relight=True, dry_run=True, **params)
+    assert not wire.requests

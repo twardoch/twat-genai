@@ -11,7 +11,7 @@ Switching provider means changing one argument, not rewriting the call. A job yo
 ## Install
 
 ```bash
-uv pip install twat-genai          # openai, gemini, chutes, and fal text to image
+uv pip install twat-genai          # all API backends, including fal text to image
 uv pip install "twat-genai[fal]"   # plus fal uploads, upscaling and outpainting
 uv pip install "twat-genai[all]"   # everything
 ```
@@ -20,12 +20,21 @@ Python 3.12 or newer. Set the key of each provider you use:
 
 | Backend | Operations | Key |
 | --- | --- | --- |
+| `arliai` | `t2i` `i2i` | `ARLIAI_API_KEY` or `ARLIAI_API_TOKEN` |
 | `chutes` | `t2i` `i2i` `t2v` `i2v` | `CHUTES_API_KEY` or `CHUTES_API_TOKEN` |
 | `fal` | `t2i` `i2i` | `FAL_KEY` |
 | `gemini` | `t2i` `i2i` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
-| `openai` | `t2i` | `OPENAI_API_KEY`; optional `OPENAI_BASE_URL` |
+| `modelslab` | `t2i` `i2i` | `MODELSLAB_API_KEY` |
+| `openai` | `t2i` `i2i` | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` |
+| `poe` | `i2v` | `POE_API_KEY` |
+| `pollinations` | `t2i` `i2i` | `POLLINATIONS_API_KEY`, `POLLINATIONS_API_TOKEN` or `POLLINATIONS_ENTER_API_KEY` |
+| `quotio-gpt` | `t2i` `i2i` | `QUOTIO_API_KEY` |
+| `quotio-grok` | `t2i` `i2i` `t2v` `i2v` | `QUOTIO_API_KEY` |
+| `quotio-nano` | `t2i` `i2i` | `QUOTIO_API_KEY` |
 
 The operations are text to image, image to image, text to video and image to video.
+
+All three Quotio backends use `TWAT_QUOTIO_BASE_URL`, which defaults to `http://127.0.0.1:8317/v1`. Set the key even when using the local proxy.
 
 ## Command line
 
@@ -34,7 +43,8 @@ twat-genai backends                     # what is available; add t2v to filter
 twat-genai models fal                   # model names of one backend
 
 twat-genai generate t2i --backend openai --prompt "a quiet forest" --params '{"size":"1024x1024","quality":"high"}'
-twat-genai generate i2i --backend gemini --prompt "match the lighting" --images subject.png,light.png
+twat-genai generate i2i --backend gemini --prompt "match the lighting" --images subject.png,light.png --params '{"relight":true}'
+twat-genai generate i2i --backend openai --prompt "add a kite" --images sky.png --params '{"mask":"mask.png"}'
 twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,last.png --output clip.mp4
 ```
 
@@ -53,10 +63,16 @@ twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,las
 
 Unknown flags stop the command before submission. Put backend options only in `--params`. Use JSON booleans such as `false` without quotes. Built-in boolean flags accept a bare flag for true, or `true` and `false` in any letter case. Python callers still pass backend options as keyword arguments.
 
+Gemini's `relight` mode labels the first image as the subject and the second as the lighting reference. It defaults to Flash 3.1, `quality="4K"`, `aspect="9:16"` and `thinking="MINIMAL"`. Supply a prompt as usual. Python callers can use `RELIGHT_PROMPT` from `twat_genai.backends.gemini` for the portrait preset. OpenAI edits default to `gpt-image-1` and accept an optional `mask`.
+
+ModelsLab and Pollinations upload local reference images to their media services. Use `--dry_run` to preview without uploading. Poe's optional `enhance=true` makes a separate prompt-generation call before animating the image.
+
 A job that is still running comes back with a `job_id`. Look it up later:
 
 ```bash
 twat-genai query fal t2i:fal-ai/flux-lora/REQUEST_ID --output results
+twat-genai query modelslab i2i:12345 --output edited.png
+twat-genai query quotio-grok t2v:REQUEST_ID --output clip.mp4
 ```
 
 `query BACKEND JOB_ID [--output PATH] [--overwrite]` checks once and never submits. It saves finished media under the same rules as `generate`, defaulting to the current directory. The JSON includes `files`, any public `urls` and the `job_id` of any jobs still running. A polling outage during generation also returns a resumable ID. If a lookup fails, retry `query` with that ID.

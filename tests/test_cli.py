@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -191,31 +193,38 @@ def test_scripts_when_declared_then_match_the_verbs():
     assert all(callable(getattr(cli, target.partition(":")[2])) for target in verbs.values())
 
 
+@pytest.fixture
+def fresh_package(monkeypatch):
+    """Exercise cold imports with the network and process guards still active."""
+    for name in ("PIL", "fal_client", "twat_os", "openai", "google", "twat_image", "twat_video", "numpy"):
+        monkeypatch.setitem(sys.modules, name, None)
+    with patch.dict(sys.modules):
+        for name in list(sys.modules):
+            if name == "twat_genai" or name.startswith("twat_genai."):
+                del sys.modules[name]
+        yield importlib.import_module("twat_genai")
+
+
 @pytest.mark.parametrize("args", [["--help"], ["generate", "--help"], ["backends"], ["models", "fal"]])
-def test_cli_when_only_core_dependencies_then_works(args, wire):
-    code = (
-        "import sys\n"
-        "for name in ('PIL', 'fal_client', 'twat_os', 'openai', 'google', 'twat_image', 'twat_video', 'numpy'):\n"
-        "    sys.modules[name] = None\n"
-        "from twat_genai.backends.registry import BACKENDS, get_backend\n"
-        "[get_backend(name) for name in BACKENDS]\n"
-        "from twat_genai.__main__ import main\n"
-        "main()\n"
-    )
-    wire.allowed_cli = [sys.executable, "-c", code, *args]
-    done = subprocess.run(wire.allowed_cli, capture_output=True, text=True, timeout=60, check=False)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout + done.stderr
+def test_cli_when_only_core_dependencies_then_works(args, run, fresh_package):
+    for backend in fresh_package.list_backends():
+        fresh_package.get_backend(backend["name"])
+    code, out, err = run(*args, entry=fresh_package.main)
+    assert code == 0, err
+    assert out + err
 
 
-def test_import_when_package_loaded_then_no_backend_is(wire):
-    code = "import sys, twat_genai; print([m for m in sys.modules if m.startswith('twat_genai.backends.')])"
-    wire.allowed_cli = [sys.executable, "-c", code]
-    done = subprocess.run(wire.allowed_cli, capture_output=True, text=True, timeout=60, check=True)
-    assert set(json.loads(done.stdout.replace("'", '"'))) == {
+def test_import_when_package_loaded_then_no_backend_is(fresh_package):
+    assert {name for name in sys.modules if name.startswith("twat_genai.backends.")} == {
         "twat_genai.backends.base",
         "twat_genai.backends.registry",
     }
+
+
+def test_wire_when_python_is_allowlisted_then_still_blocked(wire):
+    wire.allowed_cli = [sys.executable, "-c", "pass"]
+    with pytest.raises(AssertionError, match="child process"):
+        sys.audit("subprocess.Popen", sys.executable, wire.allowed_cli, None, None)
 
 
 def test_wire_when_launching_child_then_blocked():

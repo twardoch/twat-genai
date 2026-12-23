@@ -334,3 +334,14 @@ def test_download_when_content_length_is_invalid_then_backend_error(wire):
     with pytest.raises(BackendError, match="Content-Length"):
         _io.read_media("https://cdn.test/a")
     assert len(wire.requests) == 1
+
+
+def test_image_file_when_local_then_multipart_tuple(png_file):
+    assert _io.image_file(png_file) == ("input.png", PNG, "image/png")
+
+
+def test_image_file_when_video_then_rejected(tmp_path):
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"0000ftypisom")
+    with pytest.raises(BackendError, match="image"):
+        _io.image_file(str(source))

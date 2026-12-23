@@ -71,11 +71,11 @@ def test_read_when_redirected_to_another_host_then_key_headers_are_dropped(wire,
     assert all("KEY" not in value for value in wire.requests[1].headers.values())
 
 
-def test_read_when_redirected_within_origin_then_key_headers_are_kept(wire):
+def test_read_when_redirected_within_origin_then_key_headers_are_dropped(wire):
     replies = iter([httpx.Response(302, headers={"location": "/x"}), httpx.Response(200, json={})])
     wire.handler = lambda request: next(replies)
     _http.get_json(URL, headers={"x-api-key": "KEY"})
-    assert wire.requests[1].headers["x-api-key"] == "KEY"
+    assert "x-api-key" not in wire.requests[1].headers
 
 
 def test_read_when_redirect_loop_then_stop_at_client_limit(wire):
@@ -147,3 +147,54 @@ def test_poll_when_permanently_refused_then_backend_error(wire, status):
     with pytest.raises(BackendError, match=f"HTTP {status}"):
         _http.poll(lambda: _http.get_json(URL), timeout=60)
     assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("body", [[{"name": "a"}], {"data": [{"name": "a"}]}])
+def test_model_list_when_array_or_envelope_then_entries(wire, body):
+    wire.handler = lambda request: httpx.Response(200, json=body)
+    assert _http.model_list(URL) == [{"name": "a"}]
+
+
+@pytest.mark.parametrize("body", [b"oops", b"{}", b'{"data":"wrong"}'])
+def test_model_list_when_invalid_then_backend_error(wire, body):
+    wire.handler = lambda request: httpx.Response(200, content=body)
+    with pytest.raises(BackendError, match="model list"):
+        _http.model_list(URL)
+
+
+def test_poll_when_provider_updates_eta_then_uses_latest_interval(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(_http, "sleep", sleeps.append)
+    delays = iter([3, 10])
+    states = iter([None, None, "done"])
+    assert _http.poll(lambda: next(states), timeout=30, interval=lambda: next(delays)) == "done"
+    assert sleeps == [3, 10]
+
+
+def test_submit_when_model_refused_then_status_is_available(wire):
+    wire.handler = lambda request: httpx.Response(404, text="Unknown model")
+    with pytest.raises(_http.HTTPStatusError) as caught:
+        _http.submit_json(URL, headers={}, json={})
+    assert caught.value.status_code == 404
+    assert "Unknown model" in str(caught.value)
+
+
+def test_read_when_redirect_location_echoes_key_then_no_second_request(wire, monkeypatch):
+    from twat_genai.backends import _io
+
+    monkeypatch.setenv("QUOTIO_API_KEY", "private-quotio-token")
+    key = _io.api_key("QUOTIO_API_KEY")
+    wire.handler = lambda request: httpx.Response(302, headers={"location": f"https://cdn.test/?token={key}"})
+    with pytest.raises(BackendError, match="credential") as error:
+        _http.get_json(URL, headers={"Authorization": f"Bearer {key}"})
+    assert key not in str(error.value)
+    assert len(wire.requests) == 1
+
+
+def test_read_when_short_key_occurs_in_hostname_then_public_url_still_works(wire, monkeypatch):
+    from twat_genai.backends import _io
+
+    monkeypatch.setenv("QUOTIO_API_KEY", "test")
+    _io.api_key("QUOTIO_API_KEY")
+    wire.handler = lambda request: httpx.Response(200, json={"status": "done"})
+    assert _http.get_json("https://cdn.test/latest/movie") == {"status": "done"}

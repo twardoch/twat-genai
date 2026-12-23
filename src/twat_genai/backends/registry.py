@@ -22,10 +22,17 @@ class BackendSpec:
 
 
 BACKENDS: dict[str, BackendSpec] = {
+    "arliai": BackendSpec("arliai:ArliAIBackend", "api", frozenset({"t2i", "i2i"})),
     "chutes": BackendSpec("chutes:ChutesBackend", "api", frozenset({"t2i", "i2i", "t2v", "i2v"})),
     "fal": BackendSpec("fal.backend:FalBackend", "api", frozenset({"t2i", "i2i"})),
     "gemini": BackendSpec("gemini:GeminiBackend", "api", frozenset({"t2i", "i2i"})),
-    "openai": BackendSpec("openai:OpenAIBackend", "api", frozenset({"t2i"})),
+    "modelslab": BackendSpec("modelslab:ModelsLabBackend", "api", frozenset({"t2i", "i2i"})),
+    "openai": BackendSpec("openai:OpenAIBackend", "api", frozenset({"t2i", "i2i"})),
+    "poe": BackendSpec("poe:PoeBackend", "api", frozenset({"i2v"})),
+    "pollinations": BackendSpec("pollinations:PollinationsBackend", "api", frozenset({"t2i", "i2i"})),
+    "quotio-gpt": BackendSpec("quotio_gpt:QuotioGPTBackend", "api", frozenset({"t2i", "i2i"})),
+    "quotio-grok": BackendSpec("quotio_grok:QuotioGrokBackend", "api", frozenset({"t2i", "i2i", "t2v", "i2v"})),
+    "quotio-nano": BackendSpec("quotio_nano:QuotioNanoBackend", "api", frozenset({"t2i", "i2i"})),
 }
 
 

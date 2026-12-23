@@ -20,6 +20,9 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - `dry_run` for every backend: validates and shows the payload without a key, an upload or a submission.
 - `gemini` supports text to image as well as editing. `chutes` reaches HiDream text to image.
 - fal: any full endpoint ID works as `model`; `wait=False` returns a job ID for `query`.
+- Seven lazily loaded API backends use the existing HTTP client. ArliAI, ModelsLab and Pollinations generate and edit images. Poe animates an image, with optional prompt enhancement. Quotio GPT, Nano and Grok share the configured proxy. Grok also generates video from text or an image.
+- ModelsLab image jobs and Quotio Grok video jobs return an operation-prefixed ID when polling times out. Use `query` to check the job and save finished media.
+- OpenAI supports multipart image edits with an optional mask. Gemini's new `relight` option labels the subject and lighting reference and applies the portrait settings only when requested.
 
 ### Changed
 
@@ -38,7 +41,8 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
-- Authenticated reads drop caller headers across origins. Read-only POST polls can retry but cannot redirect. Known API keys are redacted from errors, logs, dry runs and response metadata.
+- Authenticated reads drop caller headers on every redirect. Read-only POST polls can retry but cannot redirect. Known API keys are redacted from errors, logs, dry runs and response metadata. Downloads and redirects are refused when a credential, path segment or query value in the URL matches a known key.
+- Pollinations generation uses a single GET, with no redirects or retries. The test suite blocks unmocked child processes, including Python launches, and checks core-only CLI imports in-process.
 - Temporary polling outages return resumable IDs. Interrupting a fal wait logs the IDs. Seam warnings preserve uncertain submission outcomes, and unreadable paid answers retain redacted evidence.
 - Output paths that alias input images, masks or tail frames are refused even with overwrite enabled.
 - Results that arrived as base64 (OpenAI), `inlineData` (Gemini) or raw bytes (Chutes) were discarded after being paid for.
@@ -59,6 +63,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 ### Verification
 
 - The shared backend review added offline regressions for redirects, key handling, paid submissions, resumable jobs, transfer limits, output protection, Fire options and child processes. All 281 tests passed with 97% coverage. Ruff lint, formatting and strict mypy passed.
+- After adding the seven API backends, 415 offline tests passed with 96% coverage. The suite exercised mocked provider traffic, multipart edits, relighting, polling timeouts and one-shot job lookups. Ruff lint, formatting and strict mypy passed.
 
 ## [Unreleased]
 

@@ -38,6 +38,7 @@ __all__ = [
     "combine_prompt",
     "compact",
     "data_uri",
+    "image_file",
     "is_url",
     "make_data_uri",
     "media_items",
@@ -156,6 +157,16 @@ def read_media(source: str) -> tuple[bytes, str]:
         msg = f"Input is not a recognised media file: {source}"
         raise BackendError(msg)
     return data, mime
+
+
+def image_file(source: str) -> tuple[str, bytes, str]:
+    """Read an image as a multipart upload without forwarding URL parameters."""
+    data, mime = read_media(source)
+    if not mime.startswith("image/"):
+        msg = f"Expected an image: {source}"
+        raise BackendError(msg)
+    name = Path(urlsplit(source).path if is_url(source) else source).name
+    return name or "image", data, mime
 
 
 def to_base64(source: str) -> str:

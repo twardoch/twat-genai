@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import httpx
 import pytest
 
 import twat_genai
@@ -40,7 +41,12 @@ def recorder(monkeypatch):
 
 
 @pytest.mark.parametrize("name", sorted(registry.BACKENDS))
-def test_registry_when_class_is_imported_then_table_matches_it(name):
+def test_registry_when_class_is_imported_then_table_matches_it(name, wire, monkeypatch):
+    if name == "arliai":
+        monkeypatch.setenv("ARLIAI_API_KEY", "test-token")
+        wire.handler = lambda request: httpx.Response(200, json=[{"title": "test"}])
+    if name == "pollinations":
+        wire.handler = lambda request: httpx.Response(200, json=[{"name": "flux", "output_modalities": ["image"]}])
     backend, spec = get_backend(name), registry.BACKENDS[name]
     assert (backend.name, backend.route, backend.operations) == (name, spec.route, spec.operations)
     assert all(model["id"] for model in backend.models()), "every model needs an id"
@@ -162,3 +168,31 @@ def test_query_when_output_exists_then_no_backend(recorder, tmp_path):
     target.touch()
     with pytest.raises(BackendError, match="Output exists"):
         query("recorder", "42", output=target)
+
+
+@pytest.mark.parametrize("backend", ["arliai", "pollinations", "poe", "quotio-gpt", "quotio-nano"])
+def test_query_when_backend_has_no_jobs_then_fails_offline(backend, wire):
+    with pytest.raises(BackendError, match="no resumable jobs"):
+        query(backend, "42")
+    assert not wire.requests
+
+
+@pytest.mark.parametrize(
+    ("backend", "key", "job_id", "state"),
+    [
+        ("modelslab", "MODELSLAB_API_KEY", "i2i:42", "processing"),
+        ("quotio-grok", "QUOTIO_API_KEY", "i2v:job-1", "pending"),
+    ],
+)
+def test_query_when_pending_then_one_check_and_no_overwrite(backend, key, job_id, state, wire, monkeypatch, tmp_path):
+    target = tmp_path / "existing.png"
+    target.write_bytes(b"keep")
+    monkeypatch.setenv(key, "test-secret")
+    wire.handler = lambda request: httpx.Response(200, json={"status": state})
+    with pytest.raises(BackendError, match="Output exists"):
+        query(backend, job_id, output=target)
+    assert not wire.requests
+    result = query(backend, job_id, output=target, overwrite=True)
+    assert (result.job_id, result.files, result.operation) == (job_id, (), job_id.split(":")[0])
+    assert len(wire.requests) == 1
+    assert target.read_bytes() == b"keep"
