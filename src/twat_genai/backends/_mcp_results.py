@@ -17,8 +17,10 @@ SIGNED_OUT = re.compile(
     re.I,
 )
 REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insufficient credits)\b", re.I)
+# A field that describes a problem may hold a verdict, unlike other descriptions.
+NO_PROBLEM = r"(?![\w-]*(?:error|fail|problem|issue|reject|refus|deni|warn))"
 # Text the caller wrote is not a verdict.
-DESCRIPTIVE = re.compile(r"(?!error)[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
+DESCRIPTIVE = re.compile(NO_PROBLEM + r"[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tag)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
 MEDIA_EXT = r"\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|mp3|wav)"
 # A link or file name says nothing about the outcome, but only if nothing else is attached to it.
@@ -31,7 +33,9 @@ NEGATED = re.compile(r"\W*(?:no errors?|not (?:failed|denied|refused|rejected))\
 REFERENCE = re.compile(r"(?:id|identifier|uuid|key|file|filename|path|url|uri|link|href|src|bucket)s?")
 # Strings in these lists describe the input. Every other list may hold a verdict.
 DESCRIPTIVE_LIST = re.compile(
-    r"[\w-]*(?:tag|caption|keyword|prompt|name|title|description|label|categor(?:y|ie)|style|topic|colou?r)s?", re.I
+    NO_PROBLEM
+    + r"[\w-]*(?:tag|caption|keyword|prompt|name|title|description|label|categor(?:y|ie)|style|topic|colou?r)s?",
+    re.I,
 )
 COMPLETED = frozenset({"done", "completed", "succeed", "succeeded", "success", "partial_completed"})
 RUNNING = frozenset(

@@ -106,13 +106,51 @@ def test_wait_when_failed_outputs_have_ids_then_the_job_failed(
 
 
 @pytest.mark.parametrize("order", [1, -1])
-def test_wait_when_an_unnamed_row_failed_then_keep_the_running_job(child: Mock, order: int) -> None:
+@pytest.mark.parametrize("wait", [60, None])
+def test_batch_when_an_unnamed_row_failed_then_keep_every_job_that_may_run(
+    child: Mock, order: int, wait: float | None
+) -> None:
     rows = [RUNNING, {"status": "failed", "reason": "no"}][::order]
     child.return_value = reply({"results": rows, "allTerminal": False})
-    result = collect("magnific", ["a", "b"], {}, 60)
-    assert "a" in str(result.job_id) if order == 1 else "b" in str(result.job_id)
+    result = query("magnific", "t2i:a,b") if wait is None else collect("magnific", ["a", "b"], {}, wait)
+    # The rows may have changed places, so either job may be the one that still runs.
+    assert pending(result) == ["a", "b"]
     assert "no" in str(result.raw["failures"]) and not result.urls
     child.assert_called_once()
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_generate_when_unnamed_submission_rows_failed_and_run_then_warn_about_paid_work(
+    child: Mock, wait: bool
+) -> None:
+    child.return_value = reply({"results": [{"status": "failed", "reason": "no"}, RUNNING]})
+    with pytest.raises(BackendError, match="may have been accepted") as error:
+        generate("t2i", "cat", backend="higgsfield", wait=wait)
+    assert "no" in str(error.value)
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "error_descriptions",
+        "error_description",
+        "failure_description",
+        "failure_descriptions",
+        "failure_titles",
+        "problem_labels",
+        "issue_titles",
+        "rejection_descriptions",
+        "refusal_topics",
+        "deniedNames",
+        "warning_titles",
+    ],
+)
+@pytest.mark.parametrize("many", [True, False])
+def test_preparation_when_a_described_problem_refuses_then_stop(field: str, many: bool) -> None:
+    value = ["Upload failed"] if many else "Upload failed"
+    with pytest.raises(BackendError):
+        _mcp_results.decode(json.dumps({"media_id": "m", field: value}), "mcx-higgsfield", kind="preparation")
 
 
 # --- 3. Rows without names ---
@@ -148,6 +186,24 @@ def test_wait_when_guess_by_position_is_later_named_then_trust_the_name(child: M
     ]
     result = collect("magnific", ["a", "b"], {}, 60)
     assert result.urls == (done("a")["url"], done("b")["url"]) and result.job_id is None
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_wait_when_one_job_was_finished_by_name_then_never_guess_with_its_row(child: Mock, flip: bool) -> None:
+    """Asking for the finished job again would let its row take the place of an open one."""
+    ready = {"a": 0, "b": 2, "c": 3}
+    polls = itertools.count(1)
+
+    def execute(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        poll, asked = next(polls), json.loads(args[args.index("--identifiers") + 1])
+        assert "a" not in asked
+        rows = [done(job) if poll >= ready[job] else RUNNING for job in asked]
+        return reply({"results": rows[::-1] if flip and poll % 2 else rows})
+
+    child.side_effect = execute
+    submitted = {"creations": [done("a", identifier="a"), *({"identifier": job, **RUNNING} for job in "bc")]}
+    result = collect("magnific", ["a", "b", "c"], submitted, 60)
+    assert sorted(result.urls) == [done(job)["url"] for job in "abc"] and result.job_id is None
 
 
 # --- 4, 9 and 10. Terminal flags and repeated layers ---

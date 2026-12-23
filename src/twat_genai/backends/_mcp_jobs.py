@@ -110,14 +110,14 @@ def _merge(new: list[Status], old: list[Status]) -> list[Status]:
 def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, seed: Match) -> Match:
     """Ask only about unfinished jobs until each has an answer, one fails or the time is up.
 
-    After a match by position ask about all jobs again: the rows may change places.
+    After a match by position ask about all those jobs again: the rows may change places.
     """
     own, loose, guessed, unmatched = dict(seed.own), seed.loose, set(seed.guessed), False
     others = {_name(s): s for s in seed.others}
 
     def check() -> bool | None:
         nonlocal loose, unmatched
-        waiting = ids if guessed else [job for job in ids if _running(own[job])]
+        waiting = [job for job in ids if job in guessed or _running(own[job])]
         for asked in [waiting] if backend.batch_status else [[job] for job in waiting]:
             try:
                 reply, states = _http.retry_read(partial(_read, backend, ",".join(asked), op))
@@ -152,7 +152,7 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, se
         # Every job has its own answer, so finished media beyond those is not ours.
         others.update({_name(s): s for s in loose if s.outcome == "completed"})
         loose = [s for s in loose if s.outcome == "failed"]
-    return Match(own, loose, list(others.values()))
+    return Match(own, loose, list(others.values()), guessed=frozenset(guessed))
 
 
 def _digest(key: str) -> str:
@@ -245,8 +245,12 @@ def collect(
     results = {job: _outputs(backend, job, own, op, submission=submission) for job, own in found.own.items()}
     if found.loose:
         results[""] = _outputs(backend, "", found.loose, op, submission=submission)
+    # Rows matched by position may have changed places, so a failure there may belong to a job that still runs.
+    unsure = found.guessed if any(_running(found.own[job]) for job in found.guessed) else frozenset()
     pending = [
-        job for job, r in results.items() if job and (r.open or (submission and (job in unclear or not r.items)))
+        job
+        for job, r in results.items()
+        if job and (r.open or (not r.items and job in unsure) or (submission and (job in unclear or not r.items)))
     ]
     empty = {job for job, r in results.items() if r.empty}
     waiting = list(dict.fromkeys(word for r in results.values() for word in r.words))
@@ -267,6 +271,8 @@ def collect(
         if len(files) != len(items) or not worth_returning:
             if files:
                 failures.append(f"Saved: {', '.join(map(str, files))}")
+            if not token and "running" in outcomes:
+                failures.append(_http.MAYBE_ACCEPTED)
             raise BackendError("\n".join(failures))
         data["failures"] = [redact_reply(f"Job {token or backend.name}: {failure}") for failure in failures]
     remaining = ",".join(pending)
