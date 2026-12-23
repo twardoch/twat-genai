@@ -41,6 +41,7 @@ __all__ = [
     "compact",
     "data_uri",
     "image_file",
+    "is_local_media",
     "is_url",
     "make_data_uri",
     "media_items",
@@ -78,7 +79,10 @@ def api_key(*names: str) -> str:
     """Return the first non-empty environment variable among ``names``."""
     for name in names:
         if value := os.environ.get(name, "").strip():
-            if len(value) >= 8:
+            parts = value.split(maxsplit=1)
+            if len(parts) == 2:
+                SECRETS.update((value, parts[1]))
+            elif len(value) >= 8:
                 SECRETS.add(value)
             return value
     msg = f"No API key. Set {' or '.join(names)}"
@@ -123,7 +127,7 @@ def pop_number(params: dict[str, Any], name: str, default: float) -> float:
     value = params.pop(name, default)
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         number = -1.0
     if not 0 <= number < math.inf:
         msg = f"{name} must be a number, zero or more, not {value!r}"
@@ -139,6 +143,25 @@ def check_image_count(request: MediaRequest, maximum: int) -> None:
     if len(request.images) > maximum:
         msg = f"{request.operation} with this model takes at most {maximum} image(s), got {len(request.images)}"
         raise BackendError(msg)
+
+
+def is_local_media(source: str, *, allow_id: bool = False) -> bool:
+    """Check a CLI upload without reading a whole video or mistaking paths for asset IDs."""
+    if is_url(source):
+        return False
+    path = Path(source).expanduser()
+    if path.is_file():
+        with path.open("rb") as stream:
+            if stream.read(1):
+                return True
+        msg = f"Input is empty: {source}"
+        raise BackendError(msg)
+    if allow_id and source.strip() and "/" not in source and "\\" not in source and not path.exists():
+        mime = mimetypes.guess_type(source)[0] or ""
+        if not mime.startswith(("image/", "video/", "audio/")):
+            return False
+    msg = f"Input media not found: {source}"
+    raise BackendError(msg)
 
 
 def read_media(source: str) -> tuple[bytes, str]:

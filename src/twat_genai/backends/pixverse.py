@@ -6,10 +6,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from twat_genai.backends import _http
-from twat_genai.backends._io import check_image_count
+from twat_genai.backends._io import check_image_count, is_local_media
 from twat_genai.backends._mcp import CLIBackend, Data, run
-from twat_genai.backends._secrets import compact, is_url
+from twat_genai.backends._secrets import compact, is_url, redact
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
 
@@ -30,6 +32,8 @@ def _find(data: Any, keys: set[str]) -> list[str]:
 
 class PixverseBackend(CLIBackend):
     name = exe = "pixverse"
+    completed_states = frozenset({"completed", "success", "succeeded"})
+    failed_states = frozenset({"cancelled", "rejected", "failed", "error", "canceled"})
 
     def models(self) -> list[Data]:
         data = run([self.exe, "--json", "capabilities", "create"])
@@ -37,6 +41,15 @@ class PixverseBackend(CLIBackend):
         return [{"id": model} for model in compact(ids)]
 
     def build(self, request: MediaRequest, params: Data) -> list[str]:
+        key_value = params.pop("idempotency_key", str(uuid.uuid4()))
+        if (
+            not isinstance(key_value, str)
+            or not key_value
+            or key_value.startswith("-")
+            or any(c.isspace() for c in key_value)
+        ):
+            msg = "idempotency_key must be non-empty text without spaces or a leading dash"
+            raise BackendError(msg)
         image = request.operation.endswith("i")
         mode = params.pop("mode", "image" if image else "video")
         if (image and mode != "image") or (
@@ -58,6 +71,10 @@ class PixverseBackend(CLIBackend):
             else:
                 refs["images"] = list(request.images)
         inputs = {**refs, **{key.replace("-", "_"): value for key, value in params.items()}}
+        for field in ("image", "images", "video", "videos", "audios"):
+            sources = inputs.get(field, [])
+            for source in sources if isinstance(sources, list) else [sources]:
+                is_local_media(str(source), allow_id=True)
         if mode != "upscale":
             inputs["prompt"] = request.prompt
         if inputs.keys() & {"json", "idempotency_key", "model", "no_wait"}:
@@ -102,16 +119,35 @@ class PixverseBackend(CLIBackend):
         return [
             *args,
             "--idempotency-key",
-            str(uuid.uuid4()),
+            key_value,
             "--timeout",
             str(request.params.get("timeout", 600)),
             "--no-wait",
         ]
 
+    def submit(self, args: list[str], timeout: float = 120) -> Data:
+        if "--idempotency-key" not in args:
+            return super().submit(args, timeout)
+        key = args[-4]
+        timeout = max(timeout, float(args[-2]) + 120)
+        hint = redact(f"PixVerse idempotency_key: {key}")
+        logger.info(hint)
+        try:
+            data = super().submit(args, timeout)
+        except KeyboardInterrupt:
+            logger.warning(hint)
+            raise
+        except BackendError as exc:
+            msg = f"{exc}\n{hint}"
+            raise BackendError(msg) from None
+        return {**data, "idempotency_key": key}
+
+    def ids(self, data: Data, request: MediaRequest) -> list[str]:
+        return super().ids(data, request) or _find(data, {"image_id"})
+
     def lookup(self, job: str, operation: Operation) -> Data:
         kind = "image" if operation.endswith("i") else "video"
-        data = run([self.exe, "--json", "task", "status", job, "--type", kind])
-        return data["data"] if isinstance(data.get("data"), dict) and "status" in data["data"] else data
+        return run([self.exe, "--json", "task", "status", job, "--type", kind])
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:
         kind = "image" if operation.endswith("i") else "video"

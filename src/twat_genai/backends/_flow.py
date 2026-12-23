@@ -1,12 +1,22 @@
 # this_file: src/twat_genai/backends/_flow.py
-"""TobyFlow's alternative Flow commands. Generation returns existing tile IDs."""
+"""TobyFlow saved results and alternative Flow commands."""
 
+import hashlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from twat_genai.backends import _http, _io
 from twat_genai.backends._mcp import Data, run
 from twat_genai.backends.base import BackendError, MediaRequest
+
+
+def profile_args(profile: str | None) -> list[str]:
+    if profile is None:
+        return []
+    if not isinstance(profile, str) or not profile.strip() or profile.startswith("-"):
+        msg = "Invalid Flow profile"
+        raise BackendError(msg)
+    return ["--profile", profile]
 
 
 def image(request: MediaRequest, params: Data, refs: list[str], count: int) -> list[str]:
@@ -19,6 +29,7 @@ def image(request: MediaRequest, params: Data, refs: list[str], count: int) -> l
         raise BackendError(msg)
     args = [
         "opencli",
+        *profile_args(request.params.get("profile")),
         "vexy-flow",
         "image",
         "-f",
@@ -59,22 +70,22 @@ def image(request: MediaRequest, params: Data, refs: list[str], count: int) -> l
     return [*args, "--", request.prompt]
 
 
-def tiles(data: Data, size: str) -> list[str]:
+def tiles(data: Data, size: str, profile: str | None) -> list[str]:
     result = []
     for row in data.get("items", []):
         if not isinstance(row, dict) or not row.get("id") or not row.get("project"):
             msg = f"Invalid Flow response. Check existing tiles before submitting again: {_io.compact(data)}"
             raise BackendError(msg)
-        meta = urlencode({"project": row["project"], "size": size})
+        meta = urlencode({"project": row["project"], "size": size, **({"profile": profile} if profile else {})})
         result.append(f"oc:{quote(str(row['id']), safe='')}?{meta}")
     return result
 
 
-def download(tile: str, size: str, project: str | None, folder: Path) -> Path:
+def download(tile: str, size: str, project: str | None, folder: Path, profile: str | None) -> Path:
     if not tile or tile.startswith("-") or size not in ("2k", "4k", "8k") or (project and project.startswith("-")):
         msg = "Invalid Flow tile, project or resolution"
         raise BackendError(msg)
-    args = ["opencli", "vexy-flow", "download", "-f", "json", tile, "--size", size]
+    args = ["opencli", *profile_args(profile), "vexy-flow", "download", "-f", "json", tile, "--size", size]
     if project:
         args.extend(["--project", project])
     rows = _http.retry_read(lambda: run([*args, "--out", str(folder)], timeout=1800))["items"]
@@ -83,3 +94,43 @@ def download(tile: str, size: str, project: str | None, folder: Path) -> Path:
         msg = "OpenCLI did not save the requested tile in its output folder"
         raise BackendError(msg)
     return path
+
+
+def prompt_hashes(prompt: str) -> dict[str, str]:
+    """The provider shortens long prompts to 200 characters plus an ellipsis."""
+    hashes = {"prompt_hash": hashlib.sha256(prompt.encode()).hexdigest()}
+    if len(prompt) > 200:
+        hashes["short_hash"] = hashlib.sha256((prompt[:200] + "…").encode()).hexdigest()
+    return hashes
+
+
+def item_ids(data: Data) -> set[str]:
+    return {
+        str(item[k])
+        for item in data.get("images", [])
+        if isinstance(item, dict)
+        for k in ("tile_id", "item_id", "id")
+        if item.get(k)
+    }
+
+
+def saved_rows(results: list[Data], job_id: str, ids: set[str], meta: dict[str, str]) -> list[Data]:
+    candidates = [r for r in results if not r.get("job_id") or str(r["job_id"]) == job_id]
+    rows = [
+        r
+        for r in candidates
+        if r.get("job_id") or any(str(r.get(key, "")) in ids for key in ("identity", "tile_id", "item_id", "id"))
+    ]
+    if not rows and "since" in meta:
+        hashes = {meta.get("prompt_hash"), meta.get("short_hash")}
+        rows = [
+            r
+            for r in candidates
+            if r.get("created_at", 0) >= int(meta["since"])
+            and r.get("prompt")
+            and hashlib.sha256(r["prompt"].encode()).hexdigest() in hashes
+        ]
+    for row in rows:
+        if row.get("tile_id") and not row.get("identity"):
+            row["identity"] = row["tile_id"]
+    return sorted(rows, key=lambda r: (r.get("prompt_index", 0), r.get("result_index", 0)))

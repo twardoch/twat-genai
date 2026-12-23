@@ -66,7 +66,8 @@ def test_registry_when_class_is_imported_then_table_matches_it(name, wire, monke
         monkeypatch.setenv("TOBYFLOW_MCP_KEY", "test-token")
         monkeypatch.setattr("shutil.which", lambda exe: exe)
         monkeypatch.setattr(
-            subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, json.dumps(catalogues[name]), "")
+            "twat_genai.backends._mcp._execute",
+            lambda args, **kw: subprocess.CompletedProcess(args, 0, json.dumps(catalogues[name]), ""),
         )
         assert list_models(name)[0]["id"].startswith("demo")
     backend, spec = get_backend(name), registry.BACKENDS[name]

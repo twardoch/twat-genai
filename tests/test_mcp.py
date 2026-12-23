@@ -14,7 +14,7 @@ from twat_genai.backends import _mcp, _secrets
 @pytest.fixture
 def child(monkeypatch):
     process = Mock()
-    monkeypatch.setattr(subprocess, "run", process)
+    monkeypatch.setattr("twat_genai.backends._mcp._execute", process)
     monkeypatch.setattr(_mcp.shutil, "which", lambda exe: exe)
     return process
 

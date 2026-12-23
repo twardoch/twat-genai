@@ -24,7 +24,7 @@ MODES = ("text_to_image", "image_to_image", "text_to_video", "image_to_video")
 @pytest.fixture
 def child(monkeypatch, wire):
     mock = Mock()
-    monkeypatch.setattr(subprocess, "run", mock)
+    monkeypatch.setattr("twat_genai.backends._mcp._execute", mock)
     monkeypatch.setattr(_mcp.shutil, "which", lambda exe: exe)
     wire.handler = lambda request: httpx.Response(200, content=PNG)
     return mock

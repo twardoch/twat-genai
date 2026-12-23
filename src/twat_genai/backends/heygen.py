@@ -2,7 +2,6 @@
 """HeyGen Video Agent and image animation."""
 
 import hashlib
-from pathlib import Path
 from typing import ClassVar
 
 from twat_genai.backends import _http, _io
@@ -12,6 +11,8 @@ from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
 class HeyGenBackend(CLIBackend):
     name = "heygen"
+    completed_states = frozenset({"done", "completed", "success"})
+    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     exe = "mcx-heygen"
     operations: ClassVar[frozenset[Operation]] = frozenset({"t2v", "i2v"})
 
@@ -56,8 +57,12 @@ class HeyGenBackend(CLIBackend):
                 raise BackendError(msg)
             tool = "heygen--create-video-from-image"
             image = request.images[0]
-            if not _io.is_url(image) and Path(image).expanduser().is_file() and not request.dry_run:
-                image = self._asset(image)
+            if _io.is_local_media(image, allow_id=True):
+                command(self.exe, tool, params)
+                if request.dry_run:
+                    _io.image_file(image)
+                else:
+                    image = self._asset(image)
             params = {"image": image, "motion_prompt": request.prompt, **params}
         return [self.exe, *command(self.exe, tool, params)[2:]]
 

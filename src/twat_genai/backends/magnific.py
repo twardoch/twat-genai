@@ -8,6 +8,9 @@ from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
 class MagnificBackend(CLIBackend):
     name = "magnific"
+    completed_states = frozenset({"completed"})
+    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
+    status_rows = "results"
     batch_status = True
     exe = "mcx-magnific"
 
@@ -65,6 +68,7 @@ class MagnificBackend(CLIBackend):
             values = {"count": params.pop("n", 1), "mode": request.model}
         values = {"prompt": request.prompt, **values, "aspect_ratio": params.pop("ratio", None), **params}
         if request.images:
+            command(self.exe, tool, values)
             ref = self._reference(request.images[0], request.dry_run)
             if video:
                 values["keyframes"] = {"start": {"type": "image", "url": ref}}
@@ -74,12 +78,4 @@ class MagnificBackend(CLIBackend):
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         ids = job.split(",")
-        reply = run(command(self.exe, "magnific--creations-wait", {"identifiers": ids, "timeout_seconds": 1}))
-        if reply.get("allTerminal"):
-            rows = reply["results"]
-            if len(rows) != len(ids) or any(
-                row.get("status") != "completed" or not row.get("results", {}).get("url") for row in rows
-            ):
-                msg = f"Incomplete Magnific results: {_io.compact(reply)}"
-                raise BackendError(msg)
-        return reply
+        return run(command(self.exe, "magnific--creations-wait", {"identifiers": ids, "timeout_seconds": 1}))

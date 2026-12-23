@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -12,11 +11,14 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 from uuid import uuid4
 
+from loguru import logger
 from slugify import slugify
 
 from twat_genai.backends import _flow, _http, _io
 from twat_genai.backends._mcp import CLIBackend, Data, run
-from twat_genai.backends.base import FAILED_STATES, BackendError, MediaRequest, Operation
+from twat_genai.backends._mcp_results import status
+from twat_genai.backends._secrets import redact
+from twat_genai.backends.base import BackendError, MediaRequest, Operation
 
 EXE = "mcx-tobyflow"
 TILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
@@ -80,17 +82,25 @@ def _pick_model(provider: str, model: str | None, params: Data, refs: int) -> st
 def _browser(tool: str, **params: object) -> Data:
     """Delivery commands are themselves async. Never repeat the command."""
     job_id = _call(tool, **params)["job_id"]
+    word = "unreadable"
 
     def check() -> Data | None:
-        data = _http.retry_read(lambda: _call("get-job", job_id=job_id))
-        if data.get("status") in FAILED_STATES:
+        nonlocal word
+        data = _call("get-job", job_id=job_id)
+        result = status(data, TobyFlowBackend.completed_states, TobyFlowBackend.failed_states)
+        word = result.word
+        if result.outcome == "unreadable":
+            msg = f"Unreadable TobyFlow {tool} job {job_id}: {_io.compact(data)}"
+            raise _http.ReadError(msg)
+        if result.outcome == "failed":
             msg = f"TobyFlow {tool} job {job_id} failed: {_io.compact(data)}"
             raise BackendError(msg)
-        return data if data.get("status") == "completed" else None
+        return result.body if result.outcome == "completed" else None
 
-    result = _http.poll(check, timeout=120)
+    result = _http.poll(lambda: _http.retry_read(check), timeout=120)
     if result is None:
-        msg = f"TobyFlow {tool} job {job_id} still pending"
+        msg = redact(f"TobyFlow {tool} job {job_id}: {word}")
+        logger.warning(msg)
         raise _http.ReadError(msg)
     return result
 
@@ -109,6 +119,8 @@ def _download(filename: str) -> Path:
 
 class TobyFlowBackend(CLIBackend):
     name = "tobyflow"
+    completed_states = frozenset({"completed"})
+    failed_states = frozenset({"failed", "cancelled"})
     exe = EXE
     operations = frozenset({"t2i", "i2i"})
 
@@ -125,6 +137,7 @@ class TobyFlowBackend(CLIBackend):
         ]
 
     def build(self, request: MediaRequest, params: Data) -> list[str]:
+        _flow.profile_args(params.pop("profile", None))
         provider = params.pop("provider", "flow")
         count = params.pop("count", 1)
         if type(count) is not int or not 1 <= count <= (4 if provider == "flow" else 1):
@@ -185,19 +198,23 @@ class TobyFlowBackend(CLIBackend):
         payload.update({aliases.get(k, k): v for k, v in params.items()})
         return [EXE, "--json", "gen-image", "--stdin", json.dumps(payload)]
 
-    def submit(self, args: list[str]) -> Data:
+    def submit(self, args: list[str], timeout: float = 120) -> Data:
         if args[0] == "opencli":
-            return run(args, paid=True, timeout=1800)
+            return run(args, paid=True, timeout=max(timeout, 1800))
         payload = json.loads(args[-1])
         since = int(time.time() * 1000)
-        data = run(args[:-1], stdin=payload, paid=True)
+        data = run(args[:-1], stdin=payload, paid=True, timeout=timeout)
         return data | {"runner_id": payload["runner_id"], "since": since}
 
     def ids(self, data: Data, request: MediaRequest) -> list[str]:
+        profile = request.params.get("profile")
         if request.params.get("engine") == "oc":
-            tiles = list(dict.fromkeys(_flow.tiles(data, request.params.get("download_resolution", "4k"))))
+            tiles = list(dict.fromkeys(_flow.tiles(data, request.params.get("download_resolution", "4k"), profile)))
             count = request.params.get("count", 1)
             if tiles and len(tiles) != count:
+                tiles[0] += f"&received={len(tiles)}&count={count}"
+                if request.params.get("wait", True):
+                    return tiles
                 token = f"{request.operation}:{','.join(tiles)}"
                 msg = f"Received {len(tiles)} of {count} Flow images. Fetch with query: {token}"
                 raise BackendError(msg)
@@ -212,7 +229,8 @@ class TobyFlowBackend(CLIBackend):
                 "size": request.params.get("download_resolution", "4k"),
                 "count": request.params.get("count", 1),
                 "since": data["since"],
-                "prompt_hash": hashlib.sha256(request.prompt.encode()).hexdigest(),
+                **_flow.prompt_hashes(request.prompt),
+                **({"profile": profile} if profile else {}),
             }
         )
         return [f"{quote(str(data['job_id']), safe='')}?{metadata}"]
@@ -222,10 +240,14 @@ class TobyFlowBackend(CLIBackend):
             return {"status": "completed"}
         data = _call("get-job", job_id=unquote(job.partition("?")[0]))
         # A browser delivery failure can leave completed tiles in saved results.
-        if data.get("status") == "failed" and (
-            data.get("delivery_failed") or data.get("generated_result_count") or data.get("result_count")
+        if (
+            "?" in job
+            and data.get("status") in self.failed_states
+            and (data.get("delivery_failed") or data.get("generated_result_count") or data.get("result_count"))
         ):
-            return data | {"status": "completed", "delivery_status": "failed"}
+            if not data.get("delivery_failed"):
+                self._failures.append(f"{job} failed: {_io.compact(data)}")
+            return {"status": "completed", "images": data.get("images", []), "delivery_status": "failed"}
         control = data.get("execution_control")
         state = control.get("state") if isinstance(control, dict) else control
         if state in ("paused", "limited", "stopped"):
@@ -238,44 +260,42 @@ class TobyFlowBackend(CLIBackend):
         if "?" not in job:
             return direct
         meta = dict(parse_qsl(job.partition("?")[2]))
-        if job.startswith("oc:"):
-            tile = unquote(job.partition("?")[0][3:])
-            return [_flow.download(tile, meta["size"], meta["project"], self._staging_folder())]
-        ids = {item["tile_id"] for item in data.get("images", []) if isinstance(item, dict) and item.get("tile_id")}
+        key = unquote(job.partition("?")[0])
         count = int(meta.get("count", "1"))
-        if direct and not ids:
+        if job.startswith("oc:"):
+            if "received" in meta:
+                self._failures.append(f"Received {meta['received']} of {count} Flow images")
+            return [_flow.download(key[3:], meta["size"], meta["project"], self._staging_folder(), meta.get("profile"))]
+        ids = _flow.item_ids(data)
+        if direct and not ids and not data.get("delivery_status"):
             if len(direct) < count:
-                msg = f"Only {len(direct)} of {count} images returned"
-                raise BackendError(msg)
+                self._failures.append(f"Only {len(direct)} of {count} images returned")
             return direct
         context = {"provider": meta["provider"], "runner_id": meta["runner_id"]}
         saved = _browser("list-saved-results", **context, media_type="image", limit=100)
-        results = saved["results"]
-        rows = [r for r in results if r.get("identity") in ids]
-        if not ids:
-            rows = [
-                r
-                for r in results
-                if r.get("created_at", 0) >= int(meta["since"])
-                and hashlib.sha256(r.get("prompt", "").encode()).hexdigest() == meta["prompt_hash"]
-            ]
+        rows = _flow.saved_rows(saved["results"], key, ids, meta)
         if len(rows) != count:
             msg = f"Found {len(rows)} of {count} images in TobyFlow saved results"
-            raise BackendError(msg)
-        files: list[str | Path] = []
-        for row in sorted(rows, key=lambda r: (r.get("prompt_index", 0), r.get("result_index", 0))):
-            if meta["provider"] == "flow" and meta.get("upscale") == "oc" and meta["size"] != "2k":
-                files.append(
-                    _flow.download(row["identity"], meta["size"], saved.get("project_id"), self._staging_folder())
-                )
-                continue
-            selector = {k: row[k] for k in ("source", "id", "prompt_index", "result_index", "identity") if k in row}
-            size = {"download_resolution": meta["size"]} if meta["provider"] == "flow" else {}
-            item = _browser("get-saved-media", **context, **size, results=[selector], delivery="browser")["downloads"][
-                0
-            ]
-            if size and item.get("actual_resolution") != meta["size"]:
-                msg = f"TobyFlow did not deliver {meta['size']}"
+            if not rows or len(rows) > count:
                 raise BackendError(msg)
-            files.append(_download(item["filename"]))
+            self._failures.append(msg)
+        files: list[str | Path] = []
+        for row in rows:
+            try:
+                files.append(self._deliver(row, saved.get("project_id"), meta, context))
+            except (BackendError, OSError, TypeError, KeyError, ValueError, IndexError) as exc:
+                if len(rows) == 1:
+                    raise
+                self._failures.append(f"{row.get('identity')}: {exc}")
         return files
+
+    def _deliver(self, row: Data, project: str | None, meta: dict[str, str], context: Data) -> Path:
+        if meta["provider"] == "flow" and meta.get("upscale") == "oc" and meta["size"] != "2k":
+            return _flow.download(row["identity"], meta["size"], project, self._staging_folder(), meta.get("profile"))
+        selector = {k: row[k] for k in ("source", "id", "prompt_index", "result_index", "identity") if k in row}
+        size = {"download_resolution": meta["size"]} if meta["provider"] == "flow" else {}
+        item = _browser("get-saved-media", **context, **size, results=[selector], delivery="browser")["downloads"][0]
+        if size and item.get("actual_resolution") != meta["size"]:
+            msg = f"TobyFlow did not deliver {meta['size']}"
+            raise BackendError(msg)
+        return _download(item["filename"])

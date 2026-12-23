@@ -43,7 +43,7 @@ def reply(*blocks):
 @pytest.fixture
 def child(monkeypatch):
     process = Mock()
-    monkeypatch.setattr(subprocess, "run", process)
+    monkeypatch.setattr("twat_genai.backends._mcp._execute", process)
     monkeypatch.setattr("shutil.which", lambda name: name)
     for name in ("TOBYFLOW_MCP_AUTH", "TOBYFLOW_RUNNER", "TOBYFLOW_DOWNLOADS"):
         monkeypatch.delenv(name, raising=False)
@@ -206,7 +206,8 @@ def test_when_reuse_refs_then_require_homogeneous_reference_type(child):
     child.assert_not_called()
 
 
-def test_when_only_one_of_two_returned_then_report_original_id(child):
+def test_when_only_one_of_two_returned_then_report_original_id(child, wire):
+    wire.handler = lambda request: httpx.Response(200, content=PNG)
     child.side_effect = [
         reply(CATALOGUE),
         reply(RUNNERS),
@@ -216,6 +217,7 @@ def test_when_only_one_of_two_returned_then_report_original_id(child):
     with pytest.raises(BackendError, match=r"t2i:abc.*1 of 2"):
         TobyFlowBackend().generate(MediaRequest("t2i", "sun", params={"count": 2}))
     assert child.call_count == 4
+    assert Path("sun.png").read_bytes() == PNG
 
 
 @pytest.mark.parametrize("delivery_failed", [True, False])
@@ -335,7 +337,8 @@ def test_opencli_download_failure_keeps_job(child):
     child.assert_called_once()
 
 
-def test_tobyflow_uses_flow_for_default_upscale(child):
+@pytest.mark.parametrize("key", ["identity", "tile_id"])
+def test_tobyflow_uses_flow_for_default_upscale(child, key):
     responses = iter(
         [
             reply(CATALOGUE),
@@ -343,7 +346,7 @@ def test_tobyflow_uses_flow_for_default_upscale(child):
             reply({"job_id": "abc"}),
             reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
             reply({"job_id": "list"}),
-            reply({"status": "completed", "project_id": "art", "results": [{"identity": "mine"}]}),
+            reply({"status": "completed", "project_id": "art", "results": [{key: "mine"}]}),
         ]
     )
 
@@ -393,3 +396,188 @@ def test_opencli_when_download_unavailable_then_retries_only_download(child):
     token = "t2i:oc:tile?project=book&size=4k"
     assert TobyFlowBackend().query(token).job_id == token
     assert child.call_count == 5 and all("download" in call.args[0] for call in child.call_args_list)
+
+
+@pytest.mark.parametrize("match", ["job", "item", "prompt"])
+def test_query_when_saved_result_then_prefer_ids_before_provider_shortening(child, monkeypatch, tmp_path, match):
+    monkeypatch.setattr("twat_genai.backends.tobyflow.time.time", lambda: 10)
+    monkeypatch.setenv("TOBYFLOW_DOWNLOADS", str(tmp_path))
+    (tmp_path / "generated.png").write_bytes(PNG)
+    prompt = "a detailed prompt " * 30
+    shortened = prompt[:200] + "…"
+    row = {
+        "job": {"job_id": "abc"},
+        "item": {"id": "i1"},
+        "prompt": {"created_at": 10000, "prompt": shortened},
+    }[match]
+    others = [
+        {"identity": "old", "created_at": 9999, "prompt": shortened},
+        {"identity": "short", "created_at": 10000, "prompt": prompt[:20] + "…"},
+        {"identity": "foreign", "created_at": 10000, "prompt": prompt, "job_id": "someone_else"},
+    ]
+    if match != "prompt":
+        others.append({"identity": "another", "created_at": 10000, "prompt": prompt})
+    child.side_effect = [
+        reply(CATALOGUE),
+        reply(RUNNERS),
+        reply({"job_id": "abc"}),
+        reply({"status": "completed"}, 'IMAGE {"item_id":"i1","tile_id":"missing"}'),
+        reply({"job_id": "list"}),
+        reply({"status": "completed", "results": [*others, {"identity": "mine", **row}]}),
+        reply({"job_id": "fetch"}),
+        reply({"status": "completed", "downloads": [{"filename": "generated.png", "actual_resolution": "2k"}]}),
+    ]
+    request = MediaRequest("t2i", prompt, params={"wait": False, "download_resolution": "2k"})
+    token = TobyFlowBackend().generate(request).job_id
+    assert "detailed" not in token
+    assert TobyFlowBackend().query(token).files[0].read_bytes() == PNG
+    assert json.loads(child.call_args_list[-2].kwargs["input"])["results"][0]["identity"] == "mine"
+
+
+@pytest.mark.parametrize("engine", ["oc", "tf"])
+def test_query_when_profile_set_then_same_profile_used_for_delivery(child, engine):
+    profile = "Studio & East"
+    request = MediaRequest("t2i", "sun", params={"engine": engine, "profile": profile, "wait": False})
+    if engine == "oc":
+        child.return_value = subprocess.CompletedProcess([], 0, '[{"id":"tile","project":"book"}]', "")
+    else:
+        child.side_effect = [reply(CATALOGUE), reply(RUNNERS), reply({"job_id": "abc"})]
+    token = TobyFlowBackend().generate(request).job_id
+    if engine == "oc":
+        assert child.call_args.args[0][:5] == ["opencli", "--profile", profile, "vexy-flow", "image"]
+    else:
+        assert "profile" not in json.loads(child.call_args.kwargs["input"])
+
+    responses = iter(
+        [
+            reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
+            reply({"job_id": "list"}),
+            reply({"status": "completed", "project_id": "art", "results": [{"identity": "mine"}]}),
+        ]
+    )
+
+    def respond(args, **kwargs):
+        if args[0] == "mcx-tobyflow":
+            return next(responses)
+        assert args[:5] == ["opencli", "--profile", profile, "vexy-flow", "download"]
+        target = Path(args[-1]) / "tile.png"
+        target.write_bytes(PNG)
+        return subprocess.CompletedProcess(args, 0, json.dumps([{"path": str(target)}]), "")
+
+    child.side_effect = respond
+    assert TobyFlowBackend().query(token).files[0].read_bytes() == PNG
+
+
+@pytest.mark.parametrize("error_field", ["error_message", "error"])
+def test_query_when_browser_batch_fails_then_save_available_item_before_error(
+    child, monkeypatch, tmp_path, error_field
+):
+    monkeypatch.setenv("TOBYFLOW_DOWNLOADS", str(tmp_path))
+    (tmp_path / "generated.png").write_bytes(PNG)
+    child.side_effect = [
+        reply(
+            {"status": "failed", error_field: "second item rejected", "generated_result_count": 1},
+            'IMAGE {"tile_id":"mine"}',
+        ),
+        reply({"job_id": "list"}),
+        reply({"status": "completed", "results": [{"identity": "mine"}]}),
+        reply({"job_id": "fetch"}),
+        reply({"status": "completed", "downloads": [{"filename": "generated.png", "actual_resolution": "2k"}]}),
+    ]
+    token = "t2i:sample?runner_id=panel&provider=flow&size=2k&count=2"
+    with pytest.raises(BackendError, match="1 of 2") as exc:
+        TobyFlowBackend().query(token, output=Path("first.png"))
+    assert token in str(exc.value) and "second item rejected" in str(exc.value)
+    assert "first.png" in str(exc.value) and Path("first.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_opencli_when_partial_batch_then_save_before_reporting_on_collect(child, wait):
+    def respond(args, **kwargs):
+        if args[2] == "image":
+            return subprocess.CompletedProcess([], 0, '[{"id":"tile","project":"book"}]', "")
+        target = Path(args[-1]) / "tile.png"
+        target.write_bytes(PNG)
+        return subprocess.CompletedProcess(args, 0, json.dumps([{"path": str(target)}]), "")
+
+    child.side_effect = respond
+    request = MediaRequest("t2i", "sky", params={"engine": "oc", "count": 2, "wait": wait}, output=Path("first.png"))
+    if not wait:
+        with pytest.raises(BackendError, match="1 of 2") as exc:
+            TobyFlowBackend().generate(request)
+        token = str(exc.value).split("query: ")[1]
+    with pytest.raises(BackendError, match="1 of 2") as exc:
+        if wait:
+            TobyFlowBackend().generate(request)
+        else:
+            TobyFlowBackend().query(token, output=Path("first.png"))
+    assert "first.png" in str(exc.value) and Path("first.png").read_bytes() == PNG
+
+
+def test_query_when_first_download_fails_then_still_save_other_item(child, monkeypatch, tmp_path):
+    monkeypatch.setenv("TOBYFLOW_DOWNLOADS", str(tmp_path))
+    (tmp_path / "generated.png").write_bytes(PNG)
+    child.side_effect = [
+        reply({"status": "completed"}, 'IMAGE {"tile_id":"a"}', 'IMAGE {"tile_id":"b"}'),
+        reply({"job_id": "list"}),
+        reply({"status": "completed", "results": [{"identity": "a"}, {"identity": "b"}]}),
+        reply({"job_id": "fetch"}),
+        reply({"status": "failed", "error_message": "expired"}),
+        reply({"job_id": "fetch2"}),
+        reply({"status": "completed", "downloads": [{"filename": "generated.png", "actual_resolution": "2k"}]}),
+    ]
+    token = "t2i:sample?runner_id=panel&provider=flow&size=2k&count=2"
+    with pytest.raises(BackendError, match="expired") as exc:
+        TobyFlowBackend().query(token, output=Path("second.png"))
+    assert "second.png" in str(exc.value) and Path("second.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize("engine", ["tf", "oc"])
+def test_generate_when_raising_timeout_then_applied_to_submission_only(child, engine):
+    if engine == "tf":
+        child.side_effect = [reply(CATALOGUE), reply(RUNNERS), reply({"job_id": "abc"})]
+    else:
+        child.return_value = subprocess.CompletedProcess([], 0, '[{"id":"tile","project":"book"}]', "")
+    request = MediaRequest("t2i", "sun", params={"engine": engine, "submit_timeout": 2200, "wait": False})
+    TobyFlowBackend().generate(request)
+    assert child.call_args.kwargs["timeout"] == 2200
+    assert "submit_timeout" not in str(child.call_args)
+
+
+def test_query_when_browser_wait_ends_then_report_last_status(child, monkeypatch, warnings):
+    from twat_genai.backends import _http
+
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 121]
+    monkeypatch.setattr(_http, "time", clock)
+    child.side_effect = [
+        reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
+        reply({"job_id": "listing"}),
+        reply({"status": "PREPARING"}),
+    ]
+    token = "t2i:sample?runner_id=panel&provider=flow&size=2k"
+    assert TobyFlowBackend().query(token).job_id == token
+    assert "PREPARING" in "".join(warnings)
+
+
+def test_query_when_unreadable_browser_poll_then_retry_status_only(child, monkeypatch):
+    from twat_genai.backends import _http
+
+    delays = []
+    monkeypatch.setattr(_http, "sleep", delays.append)
+    child.side_effect = [
+        reply({"status": "completed"}, 'IMAGE {"tile_id":"mine"}'),
+        reply({"job_id": "listing"}),
+        *[reply({"url": URL}) for _ in range(_http.JOB_ATTEMPTS)],
+    ]
+    token = "t2i:sample?runner_id=panel&provider=flow&size=2k"
+    assert TobyFlowBackend().query(token).job_id == token
+    assert [c.args[0][2] for c in child.call_args_list].count("list-saved-results") == 1
+    assert delays == [2, 4, 8, 10]
+
+
+def test_query_when_failed_without_saved_selectors_then_ignore_url(child, wire):
+    child.return_value = reply({"status": "failed", "error_message": "rejected", "result_count": 1, "url": URL})
+    with pytest.raises(BackendError, match="rejected"):
+        TobyFlowBackend().query("t2i:sample")
+    assert not wire.requests

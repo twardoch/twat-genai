@@ -279,6 +279,7 @@ def save_media(
     raw: Mapping[str, Any] | None = None,
     verify_video: bool = False,
     recovery: Recovery | None = None,
+    failures: list[str] | None = None,
 ) -> tuple[tuple[Path, ...], tuple[str, ...]]:
     """Save URLs, data URIs, local paths or raw bytes, and return ``(files, urls)`` for the result.
 
@@ -302,6 +303,11 @@ def save_media(
                 files.append(_save_one(item, request, index, len(items), verify_video=verify_video))
             except (BackendError, OSError) as err:
                 facts = [f"Generation finished, but output {index} was not saved: {err}"]
+                if failures is not None:
+                    if isinstance(item, str) and is_url(item):
+                        facts.append(item)
+                    failures.append(" ".join(facts))
+                    continue
                 facts += [f"Job: {job_id}"] if job_id else []
                 if raw and raw.get("status"):
                     facts.append(f"Provider: {compact(raw['status'])} {compact(raw.get('message', ''))}".rstrip())

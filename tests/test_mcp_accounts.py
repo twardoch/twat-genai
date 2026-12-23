@@ -33,7 +33,7 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[list[str]]]:
             calls.append(args)
             return subprocess.CompletedProcess(args, 0, json.dumps(answers[len(calls) - 1]), "")
 
-        monkeypatch.setattr(subprocess, "run", execute)
+        monkeypatch.setattr("twat_genai.backends._mcp._execute", execute)
         return calls
 
     return install

@@ -32,6 +32,12 @@ def service(
     if not 0 < timeout < math.inf:
         msg = "timeout must be positive and finite"
         raise BackendError(msg)
+    conflict = f"{save_response} already exists. Choose a new --save_response path"
+    if save_response and not dry_run:
+        try:
+            check_output(save_response)
+        except FileExistsError:
+            raise FileExistsError(conflict) from None
     exe = "mcx-" + service
     result: object
     if action == "tools" and tool is None:
@@ -49,15 +55,19 @@ def service(
         if dry_run:
             result = _mcp.command(exe, tool, values)
         else:
-            if save_response:
-                check_output(save_response)
             args = _mcp.checked(exe, _mcp.schema(exe, tool, exact=True), values)
-            result = _mcp.run(args, timeout=timeout, paid=True)
+            answer = _mcp.run(args, timeout=timeout, paid=True)
+            if answer.get("error"):
+                raise BackendError(str(compact(answer)))
+            result = answer
     else:
         msg = "Use tools, schema TOOL or run TOOL"
         raise BackendError(msg)
     output = json.dumps(compact(result, shorten=False), ensure_ascii=False, indent=2)
     print(output, flush=True)
     if save_response and not dry_run:
-        with atomic_output(save_response) as temp:
-            temp.write_text(output + "\n", encoding="utf-8")
+        try:
+            with atomic_output(save_response) as temp:
+                temp.write_text(output + "\n", encoding="utf-8")
+        except FileExistsError:
+            raise FileExistsError(conflict) from None

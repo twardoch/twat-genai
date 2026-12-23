@@ -3,6 +3,7 @@
 
 import math
 
+from twat_genai.backends._io import is_local_media
 from twat_genai.backends._mcp import CLIBackend, Data, run
 from twat_genai.backends._secrets import compact
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
@@ -12,6 +13,10 @@ MODES = {"t2i": "text2image", "i2i": "image2image", "t2v": "text2video", "i2v": 
 
 class PolloCLIBackend(CLIBackend):
     name = "pollo-cli"
+    completed_states = frozenset({"succeed", "completed", "succeeded"})
+    failed_states = frozenset({"cancelled", "fail", "failed", "error", "canceled"})
+    submit_timeout = 300
+    status_rows = "generations"
     exe = "pollo"
 
     def models(self) -> list[Data]:
@@ -38,6 +43,10 @@ class PolloCLIBackend(CLIBackend):
             msg = "num_outputs must be a positive integer"
             raise BackendError(msg)
         params["prompt"] = request.prompt
+        for source in request.images:
+            is_local_media(source)
+        if "imageTail" in params:
+            is_local_media(str(params["imageTail"]))
         fields: Data = {}
         if not request.dry_run:
             data = run([self.exe, "--json", "model", "get", model, "--type", mode])
@@ -82,11 +91,4 @@ class PolloCLIBackend(CLIBackend):
         return [self.exe, "--json", "generate", "create", *args]
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
-        data = run([self.exe, "--json", "generate", "get", job])
-        for item in data.get("generations", []):
-            if item.get("status") in {"failed", "error", "cancelled", "canceled"}:
-                msg = "Pollo generation failed"
-                raise BackendError(msg)
-            if item.get("status") in {"pending", "queued", "running", "processing"}:
-                data["status"] = "pending"
-        return data
+        return run([self.exe, "--json", "generate", "get", job])

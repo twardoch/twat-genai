@@ -108,11 +108,17 @@ twat-genai generate i2v --backend pixverse --images first.png,last.png --prompt 
 twat-genai query higgsfield 't2i:JOB_ID' --output results
 ```
 
-Set `wait` to `false` in `--params` to return the ID after submission. By default the polling budget is 900 seconds. Set `timeout` in seconds to change it. Zero checks once. Keep the **entire** returned ID, including any operation, commas or query string. Quote it in the shell. A failed submission with an unknown outcome needs an account check before you try again.
+Set `wait` to `false` in `--params` to return the ID after submission. By default the polling budget is 900 seconds. Set `timeout` in seconds to change it. Zero checks once. Keep the **entire** returned ID, including any operation, commas or query string. Quote it in the shell. If submission is interrupted, check the account before trying again.
+
+Submission has a separate time limit. Use `"submit_timeout":1200` to raise it in seconds. The defaults are 300 seconds for Higgsfield and Pollo CLI, 1,800 for OpenCLI generation and 120 for other account tools. PixVerse allows its `timeout` plus 120 seconds (720 by default). A smaller `submit_timeout` leaves the provider limit in place.
+
+Only a completed state permits a download. Unfamiliar states keep polling and appear in `raw.status` when the wait ends. A missing or unreadable status gets the same bounded retries as a transport failure, then returns the job ID and `raw.status` set to `unreadable`. Sign-in errors and provider refusals raise `BackendError`.
+
+For a partly failed batch, both `generate` and `query` save the finished items, then report failures, saved paths and the job ID when available. The CLI exits with status 1. Kling warns when it reports `partial_completed`.
 
 - Pika can return a quote and request ID in `raw`. It never approves a quote automatically. For a custom Pollo MCP model, also pass `brand` in `--params`.
-- For PixVerse `extend` or `upscale`, use `t2v` with `mode` and `video` in `--params`. A prompt is still required.
-- TobyFlow uses the online Chrome runner selected by `TOBYFLOW_RUNNER` or `runner`. Set `TOBYFLOW_DOWNLOADS` if Chrome saves outside Downloads. Flow generates at 2K. Its default 4K download and optional 8K download use `opencli vexy-flow` in the same signed-in project. Choose `"upscale_engine":"tf"` for TobyFlow browser delivery or `"download_resolution":"2k"` for the original size. To generate through OpenCLI, set `"engine":"oc"`. Only `"yes":true` passes its credit approval flag.
+- For PixVerse `extend` or `upscale`, use `t2v` with `mode` and `video` in `--params`. A prompt is still required. If submission times out, the error includes the PixVerse key. To repeat that exact request deliberately, pass the same `"idempotency_key":"…"`.
+- TobyFlow uses the online Chrome runner selected by `TOBYFLOW_RUNNER` or `runner`. Set `TOBYFLOW_DOWNLOADS` if Chrome saves outside Downloads. Flow generates at 2K. Its default 4K download and optional 8K download use `opencli vexy-flow` in the same signed-in project. Choose `"upscale_engine":"tf"` for TobyFlow browser delivery or `"download_resolution":"2k"` for the original size. To generate through OpenCLI, set `"engine":"oc"`. Only `"yes":true` passes its credit approval flag. Set `profile` to select the OpenCLI Chrome profile for generation or upscaling. The ID retains it for `query`. TobyFlow looks for matching job or item IDs first, then checks the timestamp and either the full prompt or its first 200 characters followed by `…`.
 
 ### Specialist MCP tools
 
@@ -125,6 +131,12 @@ twat-genai service heygen run heygen--list-voices --params '{}' --dry_run
 **`run` can spend credits.** Copy the exact name from `tools`. A dry run only prints the command. A real run checks the live schema, calls the named tool once and prints its JSON response. `--params` accepts a JSON object or a UTF-8 JSON file. `--save_response PATH` saves the JSON to a new file.
 
 Service names map directly to `mcx-SERVICE`. Choose `heygen`, `higgsfield`, `magnific`, `pika`, `pika2`, `pika-api`, `pollo`, `runway` or `runway2`. The generation backends use the `pika2` and `runway2` connections.
+
+### Differences from the standalone scripts
+
+- Use `service` for HeyGen avatars and voices, Pika apps and other listed MCP tools. Generation handles reference uploads and result downloads. The standalone file-transfer shortcuts are omitted because each provider has its own signing and delivery steps.
+- Use `query` for a single status check or let `generate` wait. The native PixVerse and Pollo account, usage, history and detailed capability commands stay in their own CLIs. They manage the account or inspect native schemas outside the four generation operations. Pollo CLI `r2v` (`ref2video`) selects subject or style references, which the shared start-frame `i2v` operation cannot express.
+- TobyFlow's `runners`, `results`, `fetch`, `credits`, `projects` and `upload` commands manage browser state or saved assets outside a generation job. They remain in the standalone script. Select the profile explicitly because automatic discovery would search other signed-in profiles. An `EXTENSION_BUSY` response does not trigger a repeat submission because acceptance may be uncertain.
 
 ## Python
 

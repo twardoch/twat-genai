@@ -46,6 +46,13 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
+- Account backends share four job outcomes. Both Pollo clients check each generation. Only confirmed successes supply media. Unknown words remain visible in `raw.status`, unreadable replies use the bounded read policy, and provider refusals and sign-in errors stop the job.
+- Both generation and query save finished items before reporting partial failures. Kling warns on partial completion. TobyFlow matches saved job and item IDs first, then recent full or provider-shortened prompts. Its `profile` option persists for OpenCLI retrieval.
+- Account tools run unbuffered. A complete answer survives a hung shutdown, and an interrupted submission warns about possible acceptance. Restored provider submission limits can be raised with `submit_timeout`. PixVerse recognises `image_id` and reports a reusable `idempotency_key` for uncertain submissions.
+- HeyGen accepts JSON surrounded by client messages and rejects missing media paths. Missing-ID errors retain text evidence. Reference validation precedes uploads. Upload failures and `service` file conflicts give appropriate recovery advice. Credentials with a scheme are redacted in both header and bare-token form.
+- The README lists specialist commands available through `service` and omissions from the standalone scripts, including TobyFlow browser management, automatic profile search, busy retries and Pollo CLI `ref2video`.
+- Offline verification passed 837 tests with mocked provider processes and HTTP, including fake-clock retries, shutdown and CLI exit checks. Direct Ruff lint and format checks passed.
+
 - ModelsLab retains job IDs, status and provider messages, recognises queued and pending submissions, reports catalogue errors and uses a browser user agent for result downloads.
 - Grok waits 2.5 seconds before polling a new video, reports terminal failures and preserves unknown states. Query filenames distinguish jobs even when their IDs produce the same slug. Each video needs a separate paid call (`n=1`).
 - ArliAI tries its fallback catalogue after read errors except authentication failures. Poe requires a motion prompt and can use its second enhancer after an empty answer or HTTP 429.

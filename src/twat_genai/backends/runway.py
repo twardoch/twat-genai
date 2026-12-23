@@ -11,6 +11,8 @@ from twat_genai.backends.base import BackendError, MediaRequest
 
 class RunwayBackend(CLIBackend):
     name = "runway"
+    completed_states = frozenset({"completed", "succeeded"})
+    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
     exe = "mcx-runway2"
     status_tool = "get-task"
     status_field = "id"
@@ -55,10 +57,15 @@ class RunwayBackend(CLIBackend):
         values = {"prompt_text": request.prompt, **params}
         if request.model:
             values["model"] = request.model
-        if ref := reference(request, self._upload):
-            values["reference_images" if image else "start_frame"] = (
-                [{"url": ref, "tag": "ref1"}] if image else {"url": ref}
-            )
-        if request.dry_run:
-            return command(self.exe, tool, values)
-        return checked(self.exe, schema(self.exe, tool), values)
+        declaration = {} if request.dry_run else schema(self.exe, tool)
+
+        def arguments(ref: str | None) -> list[str]:
+            if ref is not None:
+                values["reference_images" if image else "start_frame"] = (
+                    [{"url": ref, "tag": "ref1"}] if image else {"url": ref}
+                )
+            if request.dry_run:
+                return command(self.exe, tool, values)
+            return checked(self.exe, declaration, values)
+
+        return reference(request, self._upload, arguments)

@@ -8,6 +8,9 @@ from twat_genai.backends.base import BackendError, MediaRequest
 
 class HiggsfieldBackend(CLIBackend):
     name = "higgsfield"
+    completed_states = frozenset({"done", "completed", "succeeded"})
+    failed_states = frozenset({"cancelled", "failed", "error", "canceled"})
+    submit_timeout = 300
     exe = "mcx-higgsfield"
     status_tool = "higgsfield--job-status"
     status_field = "job_id"
@@ -63,10 +66,15 @@ class HiggsfieldBackend(CLIBackend):
             params["aspect_ratio"] = params.pop("ratio")
         model = request.model or ("seedance_2_0" if video else "nano_banana_2_1")
         payload = {"prompt": request.prompt, "model": model, **params}
+        kind = "video" if video else "image"
+        tool = "higgsfield--generate-" + kind
         if request.images:
+            command(self.exe, tool, {"params": payload})
+            if not request.dry_run:
+                for image in request.images[1:]:
+                    self._reference(image, dry=True)
             role = "start_image" if video else "image_references"
             payload["medias"] = [
                 {"value": self._reference(image, request.dry_run), "role": role} for image in request.images
             ]
-        kind = "video" if video else "image"
-        return command(self.exe, "higgsfield--generate-" + kind, {"params": payload})
+        return command(self.exe, tool, {"params": payload})

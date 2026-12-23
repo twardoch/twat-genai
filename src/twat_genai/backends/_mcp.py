@@ -11,16 +11,19 @@ import subprocess
 from abc import abstractmethod
 from collections.abc import Callable
 from contextlib import ExitStack
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
 
+from loguru import logger
+
 from twat_genai.backends import _http, _io
+from twat_genai.backends._mcp_jobs import collect
+from twat_genai.backends._mcp_process import execute as _execute
+from twat_genai.backends._mcp_results import SIGNED_OUT, TOBY_TERMINAL, batch_field, decode, job_ids, media, status
 from twat_genai.backends._mcp_results import Data as Data  # noqa: PLC0414 - exported for adapters
-from twat_genai.backends._mcp_results import completed, decode, job_ids, media
 from twat_genai.backends._secrets import compact, redact
-from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult, Operation, Route
+from twat_genai.backends.base import FAILED_STATES, Backend, BackendError, MediaRequest, MediaResult, Operation, Route
 
 
 def _text(value: bytes | str | None) -> str:
@@ -39,24 +42,25 @@ def run(args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Dat
     missing = f"Install {exe} and {hint}"
     if not shutil.which(exe):
         raise BackendError(missing)
-    env = None
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if exe == "mcx-tobyflow":
         auth = _io.api_key("TOBYFLOW_MCP_AUTH", "TOBYFLOW_MCP_KEY")
-        env = {**os.environ, "TOBYFLOW_MCP_AUTH": os.environ.get("TOBYFLOW_MCP_AUTH") or f"Bearer {auth}"}
+        env["TOBYFLOW_MCP_AUTH"] = env.get("TOBYFLOW_MCP_AUTH") or f"Bearer {auth}"
     problem = ""
     try:
-        result = subprocess.run(  # noqa: S603
+        result = _execute(
             args,
-            capture_output=True,
-            check=False,
             timeout=timeout,
             env=env,
             input=json.dumps(stdin).encode() if stdin is not None else None,
-            stdin=subprocess.DEVNULL if stdin is None else None,
         )
         out, err = _text(result.stdout), _text(result.stderr)
         if result.returncode:
             problem = f"exited {result.returncode}"
+    except KeyboardInterrupt:
+        if paid:
+            logger.warning(_http.MAYBE_ACCEPTED)
+        raise
     except FileNotFoundError:
         raise BackendError(missing) from None
     except subprocess.TimeoutExpired as exc:
@@ -67,34 +71,49 @@ def run(args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Dat
         raise BackendError(msg) from None
     if not problem and args[:4] == ["pixverse", "--json", "asset", "download"] and not out.strip():
         return {}
-    if not problem or problem == "timed out":
-        try:
-            data = decode(out, exe)
-            if not problem or data:
-                return data
-        except (ValueError, TypeError, KeyError, AttributeError):
-            problem = problem or "returned an error or invalid JSON"
+    error_type: type[BackendError] = _http.ReadError
+    try:
+        data = decode(out, exe)
+        if not problem or (problem == "timed out" and data):
+            return data
+        if exe == "mcx-tobyflow" and data.get("status") in TOBY_TERMINAL:
+            return data
+        if batch_field(data):
+            return {**data, "error": data.get("error") or err or problem}
+        if status(data, frozenset(), FAILED_STATES | {"fail"}).outcome == "failed":
+            error_type = BackendError
+    except BackendError:
+        problem = "reported an error"
+        error_type = BackendError
+    except (ValueError, TypeError, KeyError, AttributeError):
+        problem = problem or "returned an error or invalid JSON"
     detail = redact(f"{out}\n{err}".strip())
+    if SIGNED_OUT.search(detail):
+        error_type = BackendError
     message = f"{exe} {problem}: {detail}"
     if paid:
         message += f"\n{_http.MAYBE_ACCEPTED}"
-    raise _http.ReadError(message)
+    raise error_type(message)
 
 
-def reference(request: MediaRequest, upload: Callable[[str], str]) -> str | None:
+def reference(
+    request: MediaRequest, upload: Callable[[str], str], arguments: Callable[[str | None], list[str]]
+) -> list[str]:
+    """Validate arguments with a local placeholder before uploading a reference."""
     _io.check_image_count(request, 1)
     if not request.images:
-        return None
+        return arguments(None)
     image = request.images[0]
     if image.startswith("https://"):
-        return image
+        return arguments(image)
     if _io.is_url(image):
         msg = "Use an HTTPS image reference"
         raise BackendError(msg)
+    preview = arguments(image)
     if request.dry_run:
         _io.image_file(image)
-        return image
-    return upload(image)
+        return preview
+    return arguments(upload(image))
 
 
 def command(exe: str, tool: str, params: Data) -> list[str]:
@@ -165,13 +184,19 @@ class CLIBackend(Backend):
     status_tool: ClassVar[str]
     status_field: ClassVar[str]
     batch_status: ClassVar[bool] = False
+    status_rows: ClassVar[str] = ""
+    completed_states: ClassVar[frozenset[str]]
+    failed_states: ClassVar[frozenset[str]]
+    submit_timeout: ClassVar[float] = 120
+    _downloads: ExitStack
+    _failures: list[str]
 
     @abstractmethod
     def build(self, request: MediaRequest, params: Data) -> list[str]:
         """Do any free preparation, returning the sole generation command."""
 
-    def submit(self, args: list[str]) -> Data:
-        return run(args, paid=True)
+    def submit(self, args: list[str], timeout: float = 120) -> Data:
+        return run(args, paid=True, timeout=timeout)
 
     def lookup(self, job: str, operation: Operation) -> Data:  # noqa: ARG002
         return run(command(self.exe, self.status_tool, {self.status_field: job}))
@@ -185,6 +210,10 @@ class CLIBackend(Backend):
     def generate(self, request: MediaRequest) -> MediaResult:
         params = dict(request.params)
         timeout = _io.pop_number(params, "timeout", 900)
+        limit = _io.pop_number(params, "submit_timeout", self.submit_timeout)
+        if not limit or isinstance(request.params.get("submit_timeout"), bool):
+            msg = "submit_timeout must be positive"
+            raise BackendError(msg)
         wait = params.pop("wait", True)
         if not isinstance(wait, bool):
             msg = "wait must be a boolean"
@@ -204,22 +233,20 @@ class CLIBackend(Backend):
             raise BackendError(msg) from None
         if request.dry_run:
             return self.dry_run_result(request, self.exe, args)
-        data = self.submit(args)
+        data = self.submit(args, max(limit, self.submit_timeout))
         try:
             ids = self.ids(data, request)
-            if ids:
-                return self._collect(request, ids, timeout if wait else None, data)
-            if self.name == "pika" and ("quote" in data or "request_id" in data):
+            if (
+                not ids
+                and self.name == "pika"
+                and ("quote" in data or "request_id" in data)
+                and status(data, self.completed_states, self.failed_states).outcome != "failed"
+            ):
                 return MediaResult(self.name, request.operation, raw=compact(data))
-            items = self.items(data, "", request.operation)
+            return self._collect(request, ids, timeout if wait else None, data)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, OSError) as exc:
             msg = f"{self.name}: {exc}. Answer: {compact(data)}. {_http.MAYBE_ACCEPTED}"
             raise BackendError(msg) from None
-        if not items:
-            msg = f"{self.name} returned no job ID: {compact(data)}. {_http.MAYBE_ACCEPTED}"
-            raise BackendError(msg)
-        files, urls = _io.save_media(items, request)
-        return MediaResult(self.name, request.operation, files, urls, raw=compact(data))
 
     def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:
         op, _, value = job_id.partition(":")
@@ -235,46 +262,12 @@ class CLIBackend(Backend):
         return Path(self._downloads.enter_context(TemporaryDirectory()))
 
     def _collect(self, request: MediaRequest, ids: list[str], timeout: float | None, data: Data) -> MediaResult:
-        op = request.operation
         ids = list(dict.fromkeys(ids))
-        token = f"{op}:{','.join(ids)}"
-
-        def pending() -> MediaResult:
-            return MediaResult(self.name, op, job_id=redact(token), raw=compact(data))
-
-        if timeout is None:
-            return pending()
-        answers: dict[str, Data] = {}
-        if self.batch_status:
-            ids = [",".join(ids)]
-
-        def check() -> list[str | Path] | None:
-            for job in ids:
-                if job in answers:
-                    continue
-                reply = _http.retry_read(partial(self.lookup, job, op))
-                if (body := completed(reply)) is not None:
-                    answers[job] = body
-            if len(answers) != len(ids):
-                return None
-            items = []
-            for job in ids:
-                found = self.items(answers[job], job, op)
-                if not found:
-                    msg = f"No media for {job}: {compact(answers[job])}"
-                    raise BackendError(msg)
-                items.extend(found)
-            return items
-
+        token = f"{request.operation}:{','.join(ids)}" if ids else None
+        self._failures = []
         with _io.recover(token), ExitStack() as self._downloads:
             try:
-                items = _http.poll(check, timeout=timeout, interval=5)
-                if items is None:
-                    return pending()
-                files, urls = _io.save_media(items, request, job_id=token)
+                return collect(self, request, token, ids, timeout, data)
             except (BackendError, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError) as exc:
-                if isinstance(exc, BackendError) and token in str(exc):
-                    raise
-                msg = f"Job {token}: {exc}"
+                msg = f"Job {token}: {exc}" if token else f"{self.name}: {exc}"
                 raise BackendError(msg) from None
-            return MediaResult(self.name, op, files, urls, raw=compact({"jobs": answers}))

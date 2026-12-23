@@ -89,7 +89,8 @@ def post(url: str, *, headers: Mapping[str, str], timeout: float = WRITE_TIMEOUT
 def submit(
     method: str, url: str, *, headers: Mapping[str, str], timeout: float = WRITE_TIMEOUT, **kwargs: Any
 ) -> httpx.Response:
-    """Send a paid request once, including providers that generate via GET."""
+    """Send one reference upload (PUT) or one paid request (POST or GET)."""
+    outcome = "Reference upload failed. No job was submitted" if method == "PUT" else MAYBE_ACCEPTED
     try:
         logger.debug(f"{method} {_place(url)}")
         with new_client(timeout) as client:
@@ -102,13 +103,13 @@ def submit(
         msg = f"Cannot connect to {_place(url)}; nothing was submitted"
         raise BackendError(msg) from err
     except httpx.HTTPError as err:
-        msg = f"No answer from {_place(url)} ({type(err).__name__}). {MAYBE_ACCEPTED}"
+        msg = f"No answer from {_place(url)} ({type(err).__name__}). {outcome}"
         raise BackendError(msg) from err
     try:
         _check(response, url)
     except BackendError as err:
         if response.is_server_error:
-            msg = f"{err}\n{MAYBE_ACCEPTED}"
+            msg = f"{err}\n{outcome}"
             raise BackendError(msg) from err
         raise
     return response

@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+from loguru import logger
+
 from twat_genai.backends._mcp import CLIBackend, Data, run
 from twat_genai.backends._secrets import compact, is_url
 from twat_genai.backends.base import BackendError, MediaRequest, Operation
@@ -34,6 +36,8 @@ def _models(group: Data | list[Data]) -> list[Data]:
 
 class KlingBackend(CLIBackend):
     name = exe = "kling"
+    completed_states = frozenset({"succeed", "succeeded", "completed", "partial_completed"})
+    failed_states = frozenset({"cancelled", "failure", "rejected", "failed", "error", "canceled"})
 
     def models(self) -> list[Data]:
         rows = [
@@ -109,6 +113,8 @@ class KlingBackend(CLIBackend):
         return run([self.exe, "query_tasks", value, "--quiet"])
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:  # noqa: ARG002
+        if str(data.get("status", "")).lower() == "partial_completed":
+            logger.warning("Kling only partially completed this generation")
         works = data.get("works", [])
         if job.startswith("clean:"):
             urls = [work.get("urlWithoutWatermark") or work.get("url_without_watermark") for work in works]

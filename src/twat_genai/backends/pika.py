@@ -11,6 +11,8 @@ _REFERENCES = ("image-urls", "image-url", "first-frame-image", "first-frame-url"
 
 class PikaBackend(CLIBackend):
     name = "pika"
+    completed_states = frozenset({"completed", "success", "succeeded"})
+    failed_states = frozenset({"cancelled", "expired", "rejected", "failed", "error", "canceled"})
     exe = "mcx-pika2"
     status_tool = "get-job"
     status_field = "job_id"
@@ -50,11 +52,15 @@ class PikaBackend(CLIBackend):
     def build(self, request: MediaRequest, params: Data) -> list[str]:
         values = {"prompt": request.prompt, **params}
         declaration, field = self._declaration(request, values)
-        if ref := reference(request, self._upload):
-            values[field] = [ref] if field in ("image-urls", "images") else ref
-        if request.dry_run:
-            return command(self.exe, declaration["name"], values)
-        return checked(self.exe, declaration, values)
+
+        def arguments(ref: str | None) -> list[str]:
+            if ref is not None:
+                values[field] = [ref] if field in ("image-urls", "images") else ref
+            if request.dry_run:
+                return command(self.exe, declaration["name"], values)
+            return checked(self.exe, declaration, values)
+
+        return reference(request, self._upload, arguments)
 
 
 class PikaAPIBackend(PikaBackend):

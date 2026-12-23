@@ -10,6 +10,9 @@ from twat_genai.backends.base import BackendError, MediaRequest
 
 class PolloBackend(CLIBackend):
     name = "pollo"
+    completed_states = frozenset({"succeed", "completed", "succeeded"})
+    failed_states = frozenset({"cancelled", "fail", "failed", "error", "canceled"})
+    status_rows = "generations"
     exe = "mcx-pollo"
     status_tool = "pollo--get-generation-status"
     status_field = "task_id"
@@ -40,16 +43,23 @@ class PolloBackend(CLIBackend):
             msg = "Specify both brand and model"
             raise BackendError(msg)
         inputs = {**params, "prompt": request.prompt}
-        if ref := reference(request, self._upload):
-            inputs["images" if image else "image"] = [ref] if image else ref
         values = {
             "brand": brand or ("openai" if image else "bytedance"),
             "model": request.model or ("gpt-image-2-5" if image else "seedance-2-5"),
             "input": inputs,
         }
+        declaration = {} if request.dry_run else schema(self.exe, tool, exact=True)
+
+        def arguments(ref: str | None) -> list[str]:
+            if ref is not None:
+                inputs["images" if image else "image"] = [ref] if image else ref
+            if request.dry_run:
+                return command(self.exe, tool, values)
+            return checked(self.exe, declaration, values)
+
+        args = reference(request, self._upload, arguments)
         if request.dry_run:
-            return command(self.exe, tool, values)
-        args = checked(self.exe, schema(self.exe, tool, exact=True), values)
+            return args
         account = run(command(self.exe, "pollo--account-status", {}))
         quote = run(command(self.exe, "pollo--estimate-generation-cost", {**values, "type": kind}))
         available = float(account["credit"]["availableCredits"])

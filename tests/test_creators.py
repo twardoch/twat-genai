@@ -18,7 +18,7 @@ URL = "https://media.test/image.png"
 def child(monkeypatch, wire):
     def respond(*results):
         process = Mock(side_effect=[subprocess.CompletedProcess([], 0, json.dumps(r), "") for r in results])
-        monkeypatch.setattr(subprocess, "run", process)
+        monkeypatch.setattr("twat_genai.backends._mcp._execute", process)
         return process
 
     monkeypatch.setattr("shutil.which", lambda exe: exe)

@@ -3,22 +3,40 @@
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from twat_genai.backends import _io
-from twat_genai.backends.base import FAILED_STATES, BackendError
+from twat_genai.backends.base import BackendError
 
 type Data = dict[str, Any]
+SIGNED_OUT = re.compile(r"not (?:signed|logged) in|sign[ -]?in required|unauthori[sz]ed|authentication failed", re.I)
+TOBY_TERMINAL = ("completed", "failed", "cancelled")
+
+
+def batch_field(data: Data) -> str:
+    """Distinguish per-item states from ordinary lists of output URLs."""
+    for key in ("generations", "results", "images", "data", "works", "outputs"):
+        rows = data.get(key)
+        if isinstance(rows, list) and any(isinstance(r, dict) and ("status" in r or "state" in r) for r in rows):
+            return key
+    return ""
 
 
 def decode(text: str, executable: str) -> Data:
-    if executable in ("mcx-heygen", "pollo"):
+    if executable == "pollo":
         text = re.sub(r"^[^\[{]*", "", text)
-    envelope = json.loads(text)
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        if executable != "mcx-heygen":
+            raise
+        envelope, _ = json.JSONDecoder().raw_decode(text, text.index("{"))
     if isinstance(envelope, list):
         return {"items": envelope}
-    if not isinstance(envelope, dict) or envelope.get("ok") is False:
+    if not isinstance(envelope, dict):
         raise ValueError
+    if envelope.get("ok") is False or envelope.get("success") is False:
+        raise BackendError(text)
     if executable == "kling":
         if envelope.get("ok") is not True or not isinstance(envelope.get("body"), dict):
             raise ValueError
@@ -45,6 +63,8 @@ def decode(text: str, executable: str) -> Data:
         try:
             block = json.loads(value)
         except ValueError:
+            if SIGNED_OUT.search(value):
+                raise BackendError(text) from None
             continue
         if isinstance(block, dict):
             data.update(block)
@@ -52,11 +72,19 @@ def decode(text: str, executable: str) -> Data:
             data["items"] = block
     if executable == "mcx-higgsfield" and (ids := re.findall(r"(?m)^- ([0-9a-fA-F-]{36})\b", "\n".join(texts))):
         data["job_ids"] = ids
-    if envelope.get("isError") and not (
-        executable == "mcx-tobyflow" and data.get("status") in ("completed", "failed", "cancelled")
-    ):
-        raise ValueError
-    return data or envelope
+    if texts and envelope.get("structuredContent"):
+        data.setdefault("content", texts)
+    result = data or envelope
+    if executable == "mcx-tobyflow" and result.get("status") in TOBY_TERMINAL:
+        return result
+    if SIGNED_OUT.search(str(result.get("message", ""))):
+        raise BackendError(text)
+    error = result.get("error") or envelope.get("error") or envelope.get("isError")
+    if error:
+        if batch_field(result):
+            return {**result, "error": error}
+        raise BackendError(text)
+    return result
 
 
 def job_ids(data: Data) -> list[str]:
@@ -132,34 +160,27 @@ def media(data: Data) -> list[str]:
     return list(dict.fromkeys(result or _io.media_items(data)))
 
 
-def completed(reply: Data) -> Data | None:
-    """Keep waiting if a status response also includes a preview or input URL."""
-    body = reply
+class Status(NamedTuple):
+    outcome: Literal["running", "completed", "failed", "unreadable"]
+    word: str
+    body: Data
+    position: int | None = None
+
+
+def status(reply: Data, completed: frozenset[str], failed: frozenset[str]) -> Status:
+    """Only explicit success can authorise a download, even if a preview URL is present."""
+    word = reply.get("status", reply.get("state"))
+    word = word.strip() if isinstance(word, str) else ""
+    if word.lower() in failed or reply.get("error"):
+        return Status("failed", word or "error", reply)
     for key in ("generation", "task", "job", "data"):
         nested = reply.get(key)
-        if isinstance(nested, dict) and ("status" in nested or "state" in nested):
-            body = nested
-            break
-    status = str(body.get("status", body.get("state", ""))).lower()
-    if status in FAILED_STATES:
-        msg = f"Generation failed: {_io.compact(reply)}"
-        raise BackendError(msg)
-    if (
-        status
-        in {
-            "pending",
-            "queued",
-            "queuing",
-            "running",
-            "processing",
-            "submitted",
-            "starting",
-            "in_progress",
-            "in-progress",
-            "waiting",
-            "created",
-        }
-        or body.get("allTerminal") is False
-    ):
-        return None
-    return body
+        if isinstance(nested, dict) and ("status" in nested or "state" in nested or nested.get("error")):
+            child = status(nested, completed, failed)
+            if child.outcome == "failed" or not word or word.lower() in completed:
+                return child
+    if word.lower() in completed:
+        return Status("completed", word, reply)
+    if word:
+        return Status("running", word, reply)
+    return Status("unreadable", "unreadable", reply)

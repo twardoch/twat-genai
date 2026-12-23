@@ -1,0 +1,297 @@
+# this_file: tests/test_mcp_status.py
+"""Only confirmed results can be published, including the good parts of failed batches."""
+
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from tests.conftest import PNG, Wire
+from twat_genai import BackendError, MediaRequest, generate, get_backend, query
+from twat_genai.backends import _http, _mcp
+
+URL = "https://media.test/done.png"
+PREVIEW = "https://media.test/preview.png"
+
+
+@pytest.fixture
+def child(monkeypatch: pytest.MonkeyPatch, wire: Wire) -> Mock:
+    process = Mock()
+    monkeypatch.setattr(_mcp, "_execute", process)
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+    monkeypatch.setattr(_http, "time", Mock(monotonic=Mock(side_effect=range(100))))
+    wire.handler = lambda request: httpx.Response(200, content=PNG)
+    return process
+
+
+def reply(data: object, code: int = 0) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], code, json.dumps(data), "")
+
+
+@pytest.mark.parametrize("name", ["pollo", "pollo-cli"])
+def test_pollo_when_nested_states_then_wait_for_all(
+    child: Mock, name: str, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = get_backend(name)
+    monkeypatch.setattr(backend, "build", lambda *_: [backend.exe, "create"])
+    child.side_effect = [
+        reply({"taskId": "t"}),
+        *(reply({"generations": [{"status": state, "url": PREVIEW}]}) for state in ("waiting", "processing")),
+        reply({"generations": [{"status": "succeed", "url": URL}]}),
+    ]
+    assert backend.generate(MediaRequest("t2i", "test")).urls == (URL,)
+    assert len(wire.requests) == 1 and child.call_count == 4
+
+
+@pytest.mark.parametrize(("backend", "word"), [("runway", "THROTTLED"), ("heygen", "rendering"), ("higgsfield", "new")])
+def test_query_when_unknown_then_names_status_and_ignores_url(child: Mock, backend: str, word: str, wire: Wire) -> None:
+    child.return_value = reply({"status": word, "url": PREVIEW})
+    result = query(backend, "t2v:42")
+    assert result.job_id == "t2v:42" and result.raw["status"] == word
+    assert not result.files and not wire.requests
+    child.assert_called_once()
+
+
+def test_generate_when_rendering_then_only_final_url(child: Mock, wire: Wire) -> None:
+    child.side_effect = [
+        reply({"video_id": "v"}),
+        reply({"status": "generating", "url": PREVIEW}),
+        reply({"status": "done", "url": URL}),
+    ]
+    assert generate("t2v", "waves", backend="heygen").urls == (URL,)
+    assert child.call_count == 3 and len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("payload", [{"url": PREVIEW}, {"status": "rendering", "url": PREVIEW}])
+def test_submit_without_id_requires_completed_state(child: Mock, wire: Wire, payload: dict) -> None:
+    child.return_value = reply(payload)
+    with pytest.raises(BackendError, match="accepted"):
+        generate("t2v", "waves", backend="heygen")
+    assert not wire.requests
+    child.assert_called_once()
+
+
+def test_query_when_no_status_then_retry_and_report_unreadable(child: Mock, wire: Wire) -> None:
+    child.return_value = reply({"url": PREVIEW})
+    result = query("runway", "t2i:42")
+    assert result.job_id == "t2i:42" and result.raw["status"] == "unreadable"
+    assert not wire.requests and child.call_count == _http.JOB_ATTEMPTS
+
+
+def test_query_when_one_failed_read_then_recovers(child: Mock, wire: Wire) -> None:
+    child.side_effect = [reply({}, 1), reply({"url": PREVIEW}), reply({"status": "SUCCEEDED", "url": URL})]
+    assert query("runway", "t2i:42").urls == (URL,)
+    assert len(wire.requests) == 1 and child.call_count == 3
+
+
+@pytest.mark.parametrize("backend", ["higgsfield", "magnific", "pollo", "pollo-cli"])
+@pytest.mark.parametrize("resume", [False, True])
+def test_partial_batch_saves_before_error(
+    child: Mock, backend: str, resume: bool, monkeypatch: pytest.MonkeyPatch, wire: Wire
+) -> None:
+    failed = {"status": "failed", "reason": "policy", "url": PREVIEW}
+    done = {"status": "completed", "results": {"url": URL}}
+    ids = "one,two"
+    if backend == "magnific":
+        replies = [reply({"allTerminal": True, "results": [failed, done]})]
+    elif backend.startswith("pollo"):
+        ids = "one"
+        replies = [reply({"generations": [failed, done]})]
+    else:
+        replies = [reply(failed), reply(done)]
+    adapter = get_backend(backend)
+    monkeypatch.setattr(adapter, "build", lambda *_: [adapter.exe, "submit"])
+    child.side_effect = replies if resume else [reply({"job_ids": ids.split(",")}), *replies]
+    token = "t2i:" + ids
+    with pytest.raises(BackendError, match=token) as error:
+        if resume:
+            adapter.query(token, output=Path("result.png"))
+        else:
+            adapter.generate(MediaRequest("t2i", "test", output=Path("result.png")))
+    assert "policy" in str(error.value) and "result.png" in str(error.value)
+    assert Path("result.png").read_bytes() == PNG
+    assert [str(r.url) for r in wire.requests] == [URL]
+
+
+def test_kling_partial_warns(child: Mock, warnings: list[str]) -> None:
+    child.return_value = reply({"ok": True, "body": {"status": "partial_completed", "works": [{"url": URL}]}})
+    assert query("kling", "t2i:42").urls == (URL,)
+    assert "partial" in "".join(warnings)
+
+
+@pytest.mark.parametrize(("name", "expected"), [("higgsfield", 300), ("pollo-cli", 300), ("heygen", 120)])
+def test_submission_timeout_only_applies_to_paid_command(
+    child: Mock, name: str, expected: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = get_backend(name)
+    monkeypatch.setattr(backend, "build", lambda req, params: [backend.exe, *params])
+    child.return_value = reply({"job_id": "abc"})
+    for params, limit in (({}, expected), ({"submit_timeout": 2000}, 2000)):
+        backend.generate(MediaRequest("t2v", "p", params={"wait": False, **params}))
+        assert child.call_args.kwargs["timeout"] == limit and child.call_args.args[0] == [backend.exe]
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "nan", None, 10**400])
+def test_invalid_submit_timeout_rejected_offline(child: Mock, value: object) -> None:
+    with pytest.raises(BackendError, match="submit_timeout"):
+        generate("t2i", "test", backend="higgsfield", submit_timeout=value)
+    child.assert_not_called()
+
+
+def pixverse_preflight() -> list[subprocess.CompletedProcess[str]]:
+    return [reply({"capability": {"parameters": {"prompt": {"flag": "--prompt"}}}}), reply({"credits": {"total": 3}})]
+
+
+def test_pixverse_when_outcome_unknown_then_reuse_actual_key(child: Mock) -> None:
+    child.side_effect = [*pixverse_preflight(), subprocess.TimeoutExpired([], 1)]
+    with pytest.raises(BackendError, match="accepted") as error:
+        generate("t2i", "test", backend="pixverse")
+    command = child.call_args.args[0]
+    key = command[command.index("--idempotency-key") + 1]
+    assert key in str(error.value) and child.call_count == 3
+    assert child.call_args.kwargs["timeout"] == 720
+    child.side_effect = [*pixverse_preflight(), reply({"image_id": 77})]
+    assert generate("t2i", "test", backend="pixverse", wait=False, idempotency_key=key, timeout=800).job_id == "t2i:77"
+    assert key in child.call_args.args[0] and child.call_args.kwargs["timeout"] == 920
+
+
+@pytest.mark.parametrize("key", ["", " ", "--flag", 123])
+def test_pixverse_invalid_key_rejected_before_discovery(child: Mock, key: object) -> None:
+    with pytest.raises(BackendError, match="idempotency_key"):
+        generate("t2i", "test", backend="pixverse", idempotency_key=key)
+    child.assert_not_called()
+
+
+def test_failed_submission_with_id_never_returns_pending(child: Mock) -> None:
+    child.return_value = reply({"status": "failed", "job_id": "abc", "reason": "policy"})
+    with pytest.raises(BackendError, match="policy") as error:
+        generate("t2i", "test", backend="higgsfield", wait=False)
+    assert "t2i:abc" in str(error.value)
+    child.assert_called_once()
+
+
+@pytest.mark.parametrize("backend", ["pixverse", "higgsfield"])
+@pytest.mark.parametrize("outer", ["failed", "rendering"])
+def test_query_outer_state_prevents_nested_preview(child: Mock, backend: str, outer: str | dict, wire: Wire) -> None:
+    child.return_value = reply({"status": outer, "data": {"status": "completed", "url": PREVIEW}})
+    if outer == "failed":
+        with pytest.raises(BackendError, match="failed"):
+            query(backend, "t2i:abc")
+    else:
+        assert query(backend, "t2i:abc").raw["status"] == outer
+    assert not wire.requests
+
+
+def test_query_when_batch_has_failed_output_then_save_later_media(child: Mock, wire: Wire) -> None:
+    child.side_effect = [
+        reply({"status": "failed", "reason": "policy"}),
+        reply({"status": "completed", "url": URL + "?unavailable"}),
+        reply({"status": "completed", "url": URL}),
+    ]
+    wire.handler = lambda request: httpx.Response(404 if request.url.query else 200, content=PNG)
+    with pytest.raises(BackendError, match="policy") as error:
+        query("higgsfield", "t2i:a,b,c", output="result.png")
+    assert "unavailable" in str(error.value) and "result-2.png" in str(error.value)
+    assert Path("result-2.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize("verb", ["generate", "query"])
+def test_cli_when_failed_and_running_then_save_completed_and_exit(
+    child: Mock, verb: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from twat_genai.__main__ import main
+
+    args = ["query", "higgsfield", "t2i:a,b,c"]
+    responses = []
+    if verb == "generate":
+        args = ["generate", "t2i", "--backend", "higgsfield", "--prompt", "test", "--params", '{"timeout":0}']
+        responses.append(reply({"job_ids": ["a", "b", "c"]}))
+    child.side_effect = [
+        *responses,
+        reply({"status": "failed", "reason": "policy"}),
+        reply({"status": "queued"}),
+        reply({"status": "done", "url": URL}),
+    ]
+    monkeypatch.setattr(sys, "argv", ["twat-genai", *args, "--output", "result.png"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1 and Path("result.png").read_bytes() == PNG
+    message = capsys.readouterr().err
+    assert all(s in message for s in ("t2i:a,b,c", "policy", "queued", "result.png"))
+
+
+def test_query_when_one_tile_times_out_then_save_other(child: Mock) -> None:
+    def execute(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "first" in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        path = Path(args[-1]) / "tile.png"
+        path.write_bytes(PNG)
+        return reply([{"path": str(path)}])
+
+    child.side_effect = execute
+    token = "t2i:oc:first?project=p&size=4k,oc:second?project=p&size=4k"
+    with pytest.raises(BackendError, match="first") as error:
+        query("tobyflow", token, output="result.png")
+    assert "result.png" in str(error.value) and Path("result.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize(("name", "field"), [("pollo", "generations"), ("magnific", "results")])
+@pytest.mark.parametrize("outer", [{"status": "completed"}, {"error": "partial failure"}])
+def test_immediate_batch_saves_only_confirmed_rows(
+    name: str, field: str, outer: str | dict, child: Mock, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = get_backend(name)
+    monkeypatch.setattr(backend, "build", lambda *_: [backend.exe, "submit"])
+    rows = [{"status": "completed", "url": URL}, {"status": "failed", "reason": "policy", "url": PREVIEW}]
+    child.return_value = reply({**outer, field: rows})
+    with pytest.raises(BackendError, match="policy"):
+        backend.generate(MediaRequest("t2i", "test", output=Path("result.png")))
+    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
+    child.assert_called_once()
+
+
+def test_magnific_query_error_with_completed_rows(child: Mock, wire: Wire) -> None:
+    child.return_value = reply(
+        {
+            "allTerminal": True,
+            "error": "partial failure",
+            "results": [{"status": "failed"}, {"status": "completed", "url": URL}],
+        }
+    )
+    with pytest.raises(BackendError, match="partial failure"):
+        query("magnific", "t2i:a,b", output="result.png")
+    assert Path("result.png").read_bytes() == PNG and len(wire.requests) == 1
+
+
+def test_pollo_when_unreadable_sibling_does_not_hide_explicit_failure(child: Mock) -> None:
+    child.return_value = reply(
+        {"generations": [{}, {"status": "failed", "reason": "policy"}, {"status": "succeed", "url": URL}]}
+    )
+    with pytest.raises(BackendError, match="policy"):
+        query("pollo", "t2i:abc", output="result.png")
+    assert Path("result.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize(
+    ("backend", "field"),
+    [("magnific", "results"), ("pollo-cli", "generations"), ("pixverse", "data"), ("tobyflow", "images")],
+)
+def test_query_mixed_envelope_only_publishes_successes(
+    child: Mock, wire: Wire, backend: str, field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TOBYFLOW_MCP_KEY", "sample-key")
+    rows = [{"status": "completed", "url": URL}, {"status": "failed", "url": PREVIEW, "reason": "policy"}]
+    payload = {"status": "completed", field: rows, "url": PREVIEW}
+    if backend == "magnific":
+        payload = {"isError": True, "structuredContent": payload}
+    child.return_value = reply(payload, int(backend in ("magnific", "pollo-cli")))
+    with pytest.raises(BackendError, match="policy") as error:
+        query(backend, "t2i:abc", output="result.png")
+    assert Path("result.png").read_bytes() == PNG and [str(r.url) for r in wire.requests] == [URL]
+    assert "item 2 failed" in str(error.value) and "item 3" not in str(error.value)
+    child.assert_called_once()
