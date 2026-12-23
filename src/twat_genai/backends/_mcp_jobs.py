@@ -8,6 +8,7 @@ token names it. A submission reply is final only for jobs with saved media; othe
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -155,6 +156,19 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float, se
     return Match(own, loose, list(others.values()), guessed=frozenset(guessed))
 
 
+# These change whenever a link is signed again. Any other part of the query may name the file.
+SIGNING = re.compile(
+    r"sig|signature|token|exp|expires|policy|hmac|s[eprtv]|key-pair-id|x-\w+-[\w-]+|\w*accesskeyid", re.I
+)
+
+
+def _mark(state: Status, item: str | Path) -> str:
+    """Identify an output without its job, because a row matched by position may belong to another one."""
+    link, _, query = str(item).partition("?")
+    kept = [part for part in query.split("&") if part and not SIGNING.fullmatch(part.partition("=")[0])]
+    return _digest(f"{state.body.get('id') or ''}/{link}?{'&'.join(kept)}")
+
+
 def _digest(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
@@ -164,11 +178,13 @@ class Outputs(NamedTuple):
     words: list[str]  # why the job is still open
     open: bool
     empty: bool  # finished, but without media
+    marks: dict[str, str]  # by the same hash: another one that does not depend on the job
 
 
 def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation, *, submission: bool) -> Outputs:
     """Fetch one job's finished outputs and report its failures."""
     items: dict[str, str | Path] = {}
+    marks: dict[str, str] = {}
     words = [] if states or submission else ["missing"]
     still_open, empty = not states, False
     failures = backend._failures
@@ -202,7 +218,8 @@ def _outputs(backend: CLIBackend, job: str, states: list[Status], op: Operation,
                 if items.get(_digest(key), item) != item:
                     key = str(item)  # Two rows share an ID, so it does not name one output.
                 items[_digest(key)] = item
-    return Outputs(items, words, still_open, empty)
+                marks[_digest(key)] = _mark(state, item)
+    return Outputs(items, words, still_open, empty, marks)
 
 
 def collect(
@@ -245,18 +262,20 @@ def collect(
     results = {job: _outputs(backend, job, own, op, submission=submission) for job, own in found.own.items()}
     if found.loose:
         results[""] = _outputs(backend, "", found.loose, op, submission=submission)
-    # Rows matched by position may have changed places, so a failure there may belong to a job that still runs.
-    unsure = found.guessed if any(_running(found.own[job]) for job in found.guessed) else frozenset()
+    # Rows matched by position may have changed places, so until all have ended any of these jobs may still run.
+    ended = ("completed", "failed")
+    unsure = found.guessed if any(s.outcome not in ended for j in found.guessed for s in found.own[j]) else frozenset()
     pending = [
         job
         for job, r in results.items()
-        if job and (r.open or (not r.items and job in unsure) or (submission and (job in unclear or not r.items)))
+        if job and (r.open or job in unsure or (submission and (job in unclear or not r.items)))
     ]
     empty = {job for job, r in results.items() if r.empty}
     waiting = list(dict.fromkeys(word for r in results.values() for word in r.words))
-    files_to_save = [item for r in results.values() for key, item in r.items.items() if key not in saved]
+    files_to_save = [item for r in results.values() for key, item in r.items.items() if not saved & {key, r.marks[key]}]
     # A pending job may repeat finished outputs. Remember them without putting signed URLs in the token.
     saved.update(key for job, r in results.items() if job in pending or not job for key in r.items)
+    saved.update(mark for job, r in results.items() if job in unsure or not job for mark in r.marks.values())
 
     failures[:] = dict.fromkeys(failures)
     if not token and not files_to_save and not failures:

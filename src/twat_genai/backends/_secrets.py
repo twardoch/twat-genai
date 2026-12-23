@@ -20,6 +20,14 @@ PRIVATE_JSON = re.compile(
     rf"""((?<!\\)(?P<quote>\\*["']){PRIVATE}(?P=quote)\s*:\s*\[?\s*(?P<open>\\*["']))(?:(?!(?<!\\)(?P=open)).)*((?P=open)|\Z)""",
     re.I | re.S,
 )
+# The start of an object or list under a private name.
+PRIVATE_BLOCK = re.compile(
+    rf"""(?:(?<!\\)(?P<quote>\\*["']){PRIVATE}(?P=quote)"""
+    r"|(?<![\w-])(?:(?:access|auth|refresh|session|bearer|id|api|user|login|client|oauth|mcp)[_-]?token"
+    r"""|[\w-]*(?:secret|password|api[ _-]?key|authorization)))\s*[=:]\s*(?=[{\[])""",
+    re.I,
+)
+BLOCK_PART = re.compile(r"""(?P<escape>\\*)(?P<mark>["'])|[{}\[\]]""")
 # Links stay whole: a signed result link is the user's own download.
 PRIVATE_TEXT = re.compile(
     r"""(?P<link>https?://[^\s"'<>\\,;]+)"""
@@ -43,16 +51,46 @@ def redact(text: str) -> str:
     return text
 
 
+def _block_end(text: str, start: int) -> int:
+    """Where the object or list at ``start`` closes. If that is unclear, the end of the text."""
+    depth, opened, mark = 0, -1, ""  # how many backslashes precede the quote of the string we are in
+    for part in BLOCK_PART.finditer(text, start):
+        if part["mark"]:
+            slashes = len(part["escape"])
+            if opened < 0:
+                opened, mark = slashes, part["mark"]
+            elif part["mark"] == mark:
+                if slashes == opened:
+                    opened = -1
+                elif slashes < opened or slashes % (2 * opened + 2) == opened:
+                    break  # The text was cut off, or a backslash may end the string.
+        elif opened < 0:
+            depth += 1 if part[0] in "{[" else -1
+            if not depth:
+                return part.end()
+    return len(text)
+
+
+def _hide_blocks(text: str) -> str:
+    shown, end = [], 0
+    while found := PRIVATE_BLOCK.search(text, end):
+        quote = found["quote"] or ""
+        shown.append(f"{text[end : found.end()]}{quote}***{quote}")
+        end = _block_end(text, found.end())
+    return "".join(shown) + text[end:]
+
+
 def redact_reply(text: str) -> str:
     """Hide credentials and account data in provider text before anyone sees it."""
-    text = PRIVATE_JSON.sub(r"\1***\4", redact(text))
+    text = PRIVATE_JSON.sub(r"\1***\4", _hide_blocks(redact(text)))
     return PRIVATE_TEXT.sub(lambda found: found["link"] or f"{found['name'] or ''}***", text)
 
 
 def _hide(value: Any) -> Any:
-    if isinstance(value, list):
-        return [_hide(item) for item in value]
-    return "***" if value and isinstance(value, str) else value
+    """Hide text, whole objects and every entry of a list."""
+    if isinstance(value, list | tuple):
+        return ["***" if item else item for item in value]
+    return "***" if value and isinstance(value, str | Mapping) else value
 
 
 def compact(value: Any, *, shorten: bool = True, reply: bool = True) -> Any:
@@ -60,7 +98,9 @@ def compact(value: Any, *, shorten: bool = True, reply: bool = True) -> Any:
     if isinstance(value, Mapping):
         return {
             redact(key) if isinstance(key, str) else key: _hide(item)
-            if isinstance(key, str) and PRIVATE_KEY.fullmatch(redact(key)) and isinstance(item, str | list)
+            if isinstance(key, str)
+            and PRIVATE_KEY.fullmatch(redact(key))
+            and isinstance(item, str | list | tuple | Mapping)
             else compact(item, shorten=shorten, reply=reply)
             for key, item in value.items()
         }

@@ -158,7 +158,7 @@ def test_query_returns_only_unsaved_outputs_on_resume(child: Mock, backend: str,
         token = "t2i:one,two"
         child.side_effect = [
             reply({"results": [DONE, {"status": "running"}], "allTerminal": False}),
-            reply({"results": [second], "allTerminal": True}),
+            reply({"results": [DONE, second], "allTerminal": True}),
         ]
     else:
         token = "t2i:one"
@@ -169,7 +169,8 @@ def test_query_returns_only_unsaved_outputs_on_resume(child: Mock, backend: str,
     first = query(backend, token)
     assert first.job_id and first.urls == (URL,) and first.files[0].read_bytes() == PNG
     if backend == "magnific":
-        assert first.job_id == "t2i:two"
+        # Rows without names may change places, so the token keeps both jobs.
+        assert first.job_id.startswith("t2i:one,two#saved=")
     last = query(backend, first.job_id)
     assert last.urls == (second["url"],) and not last.job_id
     assert len(wire.requests) == child.call_count == 2

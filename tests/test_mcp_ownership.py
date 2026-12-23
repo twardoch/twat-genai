@@ -5,6 +5,7 @@ import itertools
 import json
 import subprocess
 import time
+from collections.abc import Callable
 from unittest.mock import Mock
 
 import pytest
@@ -206,6 +207,33 @@ def test_wait_when_one_job_was_finished_by_name_then_never_guess_with_its_row(ch
     assert sorted(result.urls) == [done(job)["url"] for job in "abc"] and result.job_id is None
 
 
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("generic", [False, True])
+@pytest.mark.parametrize("named_later", [False, True])
+@pytest.mark.parametrize("wait", [60, None])
+def test_resume_when_unnamed_rows_move_then_save_each_output_once(
+    child: Mock, flip: bool, generic: bool, named_later: bool, wait: float | None
+) -> None:
+    def row(job: str, sig: int) -> dict:
+        return {**done(job), "url": f"{done(job)['url']}?v={job}&sig={sig}", **({"id": f"n-{job}"} if generic else {})}
+
+    child.return_value = reply({"results": [row("b", 1), RUNNING]})
+    first = query("magnific", "t2i:a,b") if wait is None else collect("magnific", ["a", "b"], {}, wait)
+    assert pending(first) == ["a", "b"] and first.job_id and "#saved=" in first.job_id and len(first.files) == 1
+    child.return_value = reply({"results": [row("b", 2), RUNNING]})
+    again = query("magnific", first.job_id)
+    assert pending(again) == ["a", "b"] and not again.files
+    rows = [{**row(job, 3), **({"identifier": job} if named_later else {})} for job in ("ab" if flip else "ba")]
+    child.return_value = reply({"results": rows})
+    last = query("magnific", again.job_id or "")
+    assert last.urls == (row("a", 3)["url"],) and last.job_id is None
+
+
+def test_query_when_rows_are_named_then_token_stays_narrow(child: Mock) -> None:
+    child.return_value = reply({"results": [done("a", identifier="a"), {"identifier": "b", **RUNNING}]})
+    assert query("magnific", "t2i:a,b").job_id == "t2i:b"
+
+
 # --- 4, 9 and 10. Terminal flags and repeated layers ---
 
 
@@ -340,6 +368,12 @@ def test_preparation_when_nothing_was_refused_then_accept(extra: dict) -> None:
         {"email": {"address": "me@x.test"}},
         {"access_token": ["LEAKME"]},
         {"userToken": "LEAKME"},
+        {"access_token": {"value": "LEAKME"}},
+        {"access_token": {"a": 'x"}LEAKME', "b": [{"c": "LEAKME\\\\"}]}},
+        {"cookies": [{"name": "s", "value": "LEAKME"}, 7]},
+        {"access_token": [["LEAKME"], "it's LEAKME"]},
+        'access_token={"value": "LEAKME"}',
+        '{"access_token": {"value": "LEAKME',
     ],
 )
 def test_text_when_it_shows_account_data_then_hide_it(value: object) -> None:
@@ -373,8 +407,27 @@ def test_text_when_the_user_needs_it_then_keep_it(text: str) -> None:
     assert redact_reply(text) == text and redact(text) == text
 
 
+@pytest.mark.parametrize("depth", range(4))
+@pytest.mark.parametrize("show", [json.dumps, repr])
+def test_nested_json_when_private_key_holds_an_object_then_hide_only_that(depth: int, show: Callable) -> None:
+    value: dict = {"access_token": {"v": "a}LEAKME'", "w": [{"x": "LEAKME"}]}, "nextPageToken": "page2"}
+    for _ in range(depth):
+        value = {"x": json.dumps(value), "after": "kept"}
+    shown = redact_reply(show(value))
+    assert "LEAKME" not in shown and "page2" in shown and shown.count("kept") == depth
+
+
 @pytest.mark.parametrize(
-    "text", ["A" * 3_000_000, "\\" * 300_000, "a-" * 1_000_000, "x.y@" * 300_000, '"token' * 200_000]
+    "text",
+    [
+        '"token":{' * 200_000,
+        '"token":{}' * 200_000,
+        "A" * 3_000_000,
+        "\\" * 300_000,
+        "a-" * 1_000_000,
+        "x.y@" * 300_000,
+        '"token' * 200_000,
+    ],
 )
 def test_large_replies_are_redacted_in_linear_time(text: str) -> None:
     start = time.process_time()
