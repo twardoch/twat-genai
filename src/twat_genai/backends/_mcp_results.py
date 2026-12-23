@@ -28,10 +28,15 @@ def _refused(data: Data) -> bool:
 
 
 def _has_failure(data: Data) -> bool:
-    """A failed upload can still include a usable-looking identifier."""
+    """A failed upload can still include a usable-looking identifier.
+
+    Lists under "items" and "data" are catalogues, where one dead entry says nothing about the call.
+    """
     failed = FAILED_STATES | {"fail"}
-    for key in (*BATCH_FIELDS, "creation", "creations", "uploads", "items"):
+    for key in (*BATCH_FIELDS, "creation", "creations", "uploads"):
         value = data.get(key)
+        if key == "data" and isinstance(value, list):
+            continue
         for row in value if isinstance(value, list) else [value]:
             if isinstance(row, dict) and status(row, frozenset(), failed).outcome == "failed":
                 return True

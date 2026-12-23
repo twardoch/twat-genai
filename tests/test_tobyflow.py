@@ -584,3 +584,11 @@ def test_query_when_failed_without_saved_selectors_then_ignore_url(child, wire):
     with pytest.raises(BackendError, match="rejected"):
         TobyFlowBackend().query("t2i:sample")
     assert not wire.requests
+
+
+def test_generate_when_unrelated_runner_failed_then_use_online_one(child):
+    dead = {"runner_id": "old", "online": False, "label": "Laptop", "status": "error", "error": "lost"}
+    child.side_effect = [reply(CATALOGUE), reply([dead, *RUNNERS]), reply({"job_id": "abc"})]
+    result = TobyFlowBackend().generate(MediaRequest("t2i", "sun", params={"wait": False}))
+    assert result.job_id
+    assert json.loads(child.call_args.kwargs["input"])["runner_id"] == "panel"
