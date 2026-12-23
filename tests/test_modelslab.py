@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from tests.conftest import PNG
+from tests.conftest import PNG, Wire
 from twat_genai import BackendError
 from twat_genai.backends import _http
 from twat_genai.backends.base import MediaRequest
@@ -417,3 +418,57 @@ def test_generate_when_status_updates_then_keeps_latest_message_and_id(wire, mon
     wire.handler = lambda req: httpx.Response(200, json=next(replies))
     result = ModelsLabBackend().generate(MediaRequest("t2i", "cat", params={"timeout": 0}))
     assert result.raw == {"id": 42, "status": "pending", "message": "new reason", "eta": 42}
+
+
+def test_generate_when_eta_overflows_then_uses_default_delay_and_keeps_job(
+    wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    sleeps: list[float] = []
+    monkeypatch.setattr(_http, "sleep", sleeps.append)
+    monkeypatch.setattr(_http.time, "monotonic", lambda: sum(sleeps))
+    accepted = {"status": "processing", "id": 123, "eta": 10**400}
+    wire.handler = lambda req: httpx.Response(
+        200, json=accepted if len(wire.requests) == 1 else {"status": "processing"}
+    )
+
+    result = ModelsLabBackend().generate(MediaRequest("t2i", "cat", params={"timeout": 6}))
+
+    assert sleeps == [5.0, 1.0]
+    assert result.job_id == "t2i:123" and result.raw == accepted
+
+
+def test_generate_when_fetch_succeeds_but_save_fails_then_keeps_acceptance_message(
+    wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    replies = iter(
+        [
+            {"status": "processing", "id": 123, "message": "accepted task 123", "proxy_links": [f"{CDN}/preview.png"]},
+            {"status": "success", "output": [f"{CDN}/a.png"]},
+        ]
+    )
+    wire.handler = lambda req: httpx.Response(200, json=next(replies))
+    monkeypatch.setattr("tempfile.mkstemp", Mock(side_effect=OSError("disk full")))
+
+    with pytest.raises(BackendError) as caught:
+        ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+
+    for part in ("t2i:123", "success", "accepted task 123", "a.png", "disk full"):
+        assert part in str(caught.value)
+
+
+def test_generate_when_fetch_updates_message_then_keep_new_message_and_earlier_eta(
+    wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MODELSLAB_API_KEY", "ml-key")
+    replies = iter(
+        [
+            httpx.Response(200, json={"status": "processing", "id": 123, "message": "accepted", "eta": 7}),
+            httpx.Response(200, json={"status": "success", "message": "finished", "output": [f"{CDN}/a.png"]}),
+            httpx.Response(200, content=PNG),
+        ]
+    )
+    wire.handler = lambda req: next(replies)
+    result = ModelsLabBackend().generate(MediaRequest("t2i", "cat"))
+    assert result.raw["message"] == "finished" and result.raw["eta"] == 7

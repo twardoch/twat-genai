@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from concurrent.futures import Future
+from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar, copy_context
+from threading import TIMEOUT_MAX, Thread
 from typing import Any, Literal
 
 import httpx
@@ -23,6 +26,8 @@ RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 WRITE_TIMEOUT = 300.0
 READ_TIMEOUT = 60.0
 ERROR_CHARS = 500
+ERROR_BYTES = 4096
+_DEADLINE: ContextVar[float | None] = ContextVar("poll_deadline", default=None)
 MAYBE_ACCEPTED = "The job may have been accepted: check your account before submitting it again"
 
 
@@ -48,19 +53,77 @@ def sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+def remaining(limit: float = TIMEOUT_MAX) -> float:
+    """Cap a nested HTTP or account read at the current poll deadline."""
+    deadline = _DEADLINE.get()
+    if deadline is None:
+        return limit
+    left = deadline - time.monotonic()
+    if left <= 0:
+        msg = "Polling deadline reached"
+        raise ReadError(msg)
+    return min(limit, left)
+
+
+class _TimedStream(httpx.SyncByteStream):
+    """Stop trickling bodies before HTTPX buffers or decodes another chunk."""
+
+    def __init__(self, stream: httpx.SyncByteStream) -> None:
+        self.stream = stream
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self.stream:
+            remaining()
+            yield chunk
+
+    def close(self) -> None:
+        self.stream.close()
+
+
+def _timed_read[T](fetch: Callable[[], T], deadline: float | None) -> T:
+    """HTTPX bounds inactivity, not time spent across DNS, headers and body."""
+    if deadline is None:
+        return fetch()
+    result: Future[T] = Future()
+
+    def run() -> None:
+        try:
+            result.set_result(fetch())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    Thread(target=copy_context().run, args=(run,), daemon=True).start()
+    return result.result(timeout=min(TIMEOUT_MAX, deadline - time.monotonic()))
+
+
 def _place(url: str) -> str:
     parsed = httpx.URL(url)
     return redact(f"{parsed.host}{parsed.path}")
 
 
-def _check(response: httpx.Response, url: str, *, retryable: bool = False, include_body: bool = True) -> None:
+def _error_detail(response: httpx.Response, end: float) -> str:
+    """Bound the wire bytes before decoding. A compressed prefix may yield no text."""
+    if not response.is_stream_consumed and response.headers.get("content-encoding", "identity") != "identity":
+        return ""
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body.extend(chunk[: ERROR_BYTES - len(body)])
+        if len(body) == ERROR_BYTES or time.monotonic() >= end:
+            break
+    return redact(body.decode(errors="replace"))[:ERROR_CHARS].strip()
+
+
+def _check(
+    response: httpx.Response, url: str, end: float, *, retryable: bool = False, include_body: bool = True
+) -> None:
     if response.is_success:
         return
     msg = f"{_place(url)} answered HTTP {response.status_code}"
-    if include_body:
-        with suppress(httpx.HTTPError):
-            response.read()
-            detail = redact(response.text.strip())[:ERROR_CHARS]
+    if include_body and time.monotonic() < end:
+        # Poll reads already run under their deadline. Standalone errors need their own cutoff.
+        cutoff = None if response.is_stream_consumed or _DEADLINE.get() is not None else end
+        with suppress(httpx.HTTPError, TimeoutError):
+            detail = _timed_read(lambda: _error_detail(response, end), cutoff)
             msg += f": {detail or response.reason_phrase}"
     if retryable:
         raise ReadError(msg)
@@ -93,9 +156,19 @@ def submit(
     outcome = "Reference upload failed. No job was submitted" if method == "PUT" else MAYBE_ACCEPTED
     try:
         logger.debug(f"{method} {_place(url)}")
-        with new_client(timeout) as client:
-            # A redirect would be a second submission.
-            response = client.request(method, url, headers=dict(headers), follow_redirects=False, **kwargs)
+        end = time.monotonic() + timeout
+        # A redirect would be a second submission.
+        with (
+            new_client(timeout) as client,
+            client.stream(method, url, headers=dict(headers), follow_redirects=False, **kwargs) as response,
+        ):
+            _check(response, url, end)
+            response.read()
+    except BackendError as err:
+        if response.is_server_error:
+            msg = f"{err}\n{outcome}"
+            raise BackendError(msg) from err
+        raise
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as err:
         msg = f"Invalid endpoint URL ({err}); nothing was submitted"
         raise BackendError(msg) from err
@@ -105,13 +178,6 @@ def submit(
     except httpx.HTTPError as err:
         msg = f"No answer from {_place(url)} ({type(err).__name__}). {outcome}"
         raise BackendError(msg) from err
-    try:
-        _check(response, url)
-    except BackendError as err:
-        if response.is_server_error:
-            msg = f"{err}\n{outcome}"
-            raise BackendError(msg) from err
-        raise
     return response
 
 
@@ -140,6 +206,7 @@ def _stream(
     url: str,
     headers: Mapping[str, str] | None,
     json: Any,
+    timeout: float,
 ) -> Iterator[httpx.Response]:
     """Close redirects without buffering their bodies. Never forward a body or caller credentials."""
     target = httpx.URL(url)
@@ -150,7 +217,10 @@ def _stream(
         if SECRETS.intersection(values):
             msg = "Refusing a URL containing an API credential"
             raise BackendError(msg)
-        with client.stream(method, target, headers=headers, json=json, follow_redirects=False) as response:
+        with client.stream(
+            method, target, headers=headers, json=json, follow_redirects=False, timeout=remaining(timeout)
+        ) as response:
+            remaining()
             if method.upper() != "GET" or json is not None or response.next_request is None:
                 yield response
                 return
@@ -164,12 +234,19 @@ def retry_read[T](fetch: Callable[[], T], *, attempts: int = JOB_ATTEMPTS) -> T:
     """Give each read a fresh budget. Never wrap a submission or a whole job."""
     for attempt in range(1, attempts + 1):
         try:
-            return fetch()
+            value = fetch()
         except ReadError as err:
             if attempt == attempts:
                 raise
             logger.debug(f"Retrying read after attempt {attempt} ({type(err).__name__})")
-            sleep(min(2.0**attempt, 10.0))
+            sleep(remaining(min(2.0**attempt, 10.0)))
+            remaining()
+        except BackendError:
+            remaining()
+            raise
+        else:
+            remaining()
+            return value
     raise AssertionError
 
 
@@ -192,25 +269,37 @@ def read[T](
     A failure inside ``use`` while reading the body restarts the request.
     """
 
-    def fetch() -> T:
+    attempts = JOB_ATTEMPTS if job else READ_ATTEMPTS
+    attempts_left = attempts
+
+    def fetch(client: httpx.Client, active: ExitStack) -> T:
+        end = time.monotonic() + timeout
+        with _stream(client, method, url, headers, json, timeout) as response:
+            if _DEADLINE.get() is not None and isinstance(response.stream, httpx.SyncByteStream):
+                response.stream = _TimedStream(response.stream)
+                active.callback(response.close)
+            status = response.status_code
+            retryable = status in RETRY_STATUSES or (job is not None and (status == 404 or response.is_server_error))
+            if job == "result" and response.is_client_error:
+                retryable = True  # A CDN can refuse a result until it has propagated.
+            include_body = include_error_body and not (retryable and attempts_left)
+            _check(response, url, end, retryable=retryable, include_body=include_body)
+            return use(response)
+
+    def attempt() -> T:
+        nonlocal attempts_left
+        attempts_left -= 1
         try:
-            with new_client(timeout) as client, _stream(client, method, url, headers, json) as response:
-                status = response.status_code
-                retryable = status in RETRY_STATUSES or (
-                    job is not None and (status == 404 or response.is_server_error)
-                )
-                if job == "result" and response.is_client_error:
-                    retryable = True  # A CDN can refuse a result until it has propagated.
-                _check(response, url, retryable=retryable, include_body=include_error_body)
-                return use(response)
-        except httpx.HTTPError as err:
+            with new_client(remaining(timeout)) as client, ExitStack() as active:
+                return _timed_read(lambda: fetch(client, active), _DEADLINE.get())
+        except (httpx.HTTPError, TimeoutError) as err:
             msg = f"Cannot read {_place(url)} ({type(err).__name__})"
             raise ReadError(msg) from err
         except httpx.InvalidURL as err:
             msg = "The provider or caller supplied an invalid URL"
             raise BackendError(msg) from err
 
-    return retry_read(fetch, attempts=JOB_ATTEMPTS if job else READ_ATTEMPTS)
+    return retry_read(attempt, attempts=attempts)
 
 
 def get_json(
@@ -265,21 +354,33 @@ def model_list(
     return read(url, load, headers=headers, timeout=timeout, method=method, json=json)
 
 
-def poll[T](check: Callable[[], T | None], *, timeout: float, interval: float | Callable[[], float] = 2.0) -> T | None:
+def poll[T](
+    check: Callable[[], T | None],
+    *,
+    timeout: float,
+    interval: float | Callable[[], float] = 2.0,
+    initial_delay: float = 0,
+) -> T | None:
     """Call ``check`` until it returns a value. None means a timeout or temporary outage.
 
     ``check`` returns None while the job runs and raises `BackendError` when it fails.
-    It is always called at least once, so ``timeout=0`` is a single look.
+    Zero requests a single look, with the usual per-read limits.
     """
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            if (value := check()) is not None:
+    deadline = time.monotonic() + timeout if timeout else _DEADLINE.get()
+    token = _DEADLINE.set(deadline)
+    try:
+        delay = initial_delay if timeout else 0
+        while True:
+            if delay:
+                sleep(remaining(delay))
+                remaining()
+            value = check()
+            remaining()
+            if value is not None or not timeout:
                 return value
-        except ReadError as err:
-            logger.warning(f"Stopped polling, job state unknown: {err}")
-            return None
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        sleep(min(interval() if callable(interval) else interval, remaining))
+            delay = interval() if callable(interval) else interval
+    except ReadError as err:
+        logger.warning(f"Stopped polling, job state unknown: {err}")
+        return None
+    finally:
+        _DEADLINE.reset(token)

@@ -46,6 +46,11 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
+- Polling now shares one deadline across waits, retries, connections, response bodies and account commands. A timeout returns the job ID for later collection. Grok's initial wait counts towards the timeout.
+- HTTP retries skip intermediate error bodies. Final diagnostics use at most 4 KiB within the remaining time and omit compressed streams.
+- ModelsLab keeps the last reported message and ETA through successful fetches and save errors. Oversized ETAs use the default polling interval.
+- Offline verification passed 861 tests, including stalled and trickling responses, retry deadlines and ModelsLab recovery. Ruff lint and format checks passed.
+
 - Account backends share four job outcomes. Both Pollo clients check each generation. Only confirmed successes supply media. Unknown words remain visible in `raw.status`, unreadable replies use the bounded read policy, and provider refusals and sign-in errors stop the job.
 - Both generation and query save finished items before reporting partial failures. Kling warns on partial completion. TobyFlow matches saved job and item IDs first, then recent full or provider-shortened prompts. Its `profile` option persists for OpenCLI retrieval.
 - Account tools run unbuffered. A complete answer survives a hung shutdown, and an interrupted submission warns about possible acceptance. Restored provider submission limits can be raised with `submit_timeout`. PixVerse recognises `image_id` and reports a reusable `idempotency_key` for uncertain submissions.

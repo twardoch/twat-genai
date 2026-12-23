@@ -152,7 +152,7 @@ class ModelsLabBackend(Backend):
         def delay() -> float:
             try:
                 eta = float(raw.get("eta") or 5.0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return 5.0
             return min(max(2.0, eta), 15.0)
 
@@ -214,7 +214,9 @@ class ModelsLabBackend(Backend):
         )
         status = str(raw.get("status") or "").lower()
         if status == "success":
-            return raw
+            # Only the successful reply can supply result links.
+            evidence = {field: latest[field] for field in ("id", "message", "eta") if field in latest}
+            return evidence | raw
         if status in RUNNING:
             latest.update(raw)
             return None

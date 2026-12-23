@@ -123,8 +123,7 @@ class QuotioGrokBackend(QuotioImagesBackend):
             if timeout is None:
                 url = check()
             elif not (url := self._video_status(job_id, latest)):
-                _http.sleep(POLL_INTERVAL)
-                url = _http.poll(check, timeout=timeout - POLL_INTERVAL, interval=POLL_INTERVAL)
+                url = _http.poll(check, timeout=timeout, interval=POLL_INTERVAL, initial_delay=POLL_INTERVAL)
         if url is None:
             return MediaResult(
                 self.name, request.operation, job_id=_io.compact(job_id, shorten=False), raw=_io.compact(latest)

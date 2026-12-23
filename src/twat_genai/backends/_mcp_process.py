@@ -19,10 +19,10 @@ def execute(
 ) -> subprocess.CompletedProcess[bytes]:
     payload = input
     stdin = subprocess.PIPE if payload is not None else subprocess.DEVNULL
+    deadline = time.monotonic() + timeout
     with subprocess.Popen(  # noqa: S603
         args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
     ) as process:
-        deadline = time.monotonic() + timeout
         answer = None
         try:
             while True:

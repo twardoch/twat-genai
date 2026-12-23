@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 from twat_genai.backends import _http, _io
@@ -104,7 +105,8 @@ def collect(job_ids: Sequence[str], timeout: float | None, recovery: _io.Recover
             if timeout is None:
                 output = fetch(job_id)
             else:
-                output = _http.poll(lambda job_id=job_id: fetch(job_id), timeout=deadline - time.monotonic())  # type: ignore[misc]
+                left = deadline - time.monotonic() if timeout else 0
+                output = None if timeout and left <= 0 else _http.poll(partial(fetch, job_id), timeout=left)
         except _http.ReadError:
             raise
         except BackendError as err:

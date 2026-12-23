@@ -50,7 +50,7 @@ def run(args: list[str], *, timeout: float = 120, paid: bool = False, stdin: Dat
     try:
         result = _execute(
             args,
-            timeout=timeout,
+            timeout=_http.remaining(timeout),
             env=env,
             input=json.dumps(stdin).encode() if stdin is not None else None,
         )
