@@ -150,6 +150,7 @@ def test_save_media_when_name_is_taken_then_next_free_name(tmp_path):
     [
         httpx.Response(200, content=b""),
         httpx.Response(200, text="<html>expired</html>", headers={"content-type": "text/html"}),
+        httpx.Response(200, content=b"<error/>", headers={"content-type": "application/xml"}),
         httpx.Response(403),
     ],
 )
@@ -188,3 +189,148 @@ def test_check_image_count_and_require_extra():
         _io.check_image_count(request(images=("a",)), 0)
     with pytest.raises(BackendError, match=r"twat-genai\[local\]"):
         _io.require_extra("no_such_module_here", "local")
+
+
+def test_compact_when_value_contains_a_key_then_redacted(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "my-secret")
+    key = _io.api_key("OPENAI_API_KEY")
+    result = _io.compact({key: [f"Bearer {key}", "x" * 36 + key + "x" * 2000]})
+    assert result["***"][0] == "Bearer ***"
+    assert result["***"][1].startswith("x" * 36 + "***")
+
+
+def test_read_answer_when_key_crosses_cutoff_then_redacted(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "my-secret")
+    key = _io.api_key("OPENAI_API_KEY")
+    with pytest.raises(BackendError, match=r"\*\*\*") as caught:
+        _io.read_answer(httpx.Response(200, text="x" * 495 + key))
+    assert "my-se" not in str(caught.value)
+
+
+def test_save_media_when_local_path_then_copied(tmp_path):
+    source = tmp_path / "local.bin"
+    source.write_bytes(PNG)
+    files, urls = _io.save_media([source], request(prompt="copy"))
+    assert files == (tmp_path / "copy.png",)
+    assert urls == ()
+    assert files[0].read_bytes() == source.read_bytes() == PNG
+    assert not files[0].samefile(source)
+    with pytest.raises(BackendError, match="missing"):
+        _io.save_media([tmp_path / "missing"], request())
+    with pytest.raises(BackendError, match="local Path"):
+        _io.save_media([str(source)], request())
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_save_media_when_generated_name_aliases_input_then_refused(tmp_path):
+    source = tmp_path / "cat-1.png"
+    source.write_bytes(b"keep")
+    with pytest.raises(BackendError, match="same file"):
+        _io.save_media([PNG, PNG], request(prompt="cat", images=(str(source),), overwrite=True))
+    assert source.read_bytes() == b"keep"
+
+
+def test_save_media_when_svg_then_svg_suffix(wire):
+    wire.handler = lambda request: httpx.Response(200, content=b"<svg/>", headers={"content-type": "image/svg+xml"})
+    files, _ = _io.save_media(["https://cdn.test/image"], request())
+    assert files[0].suffix == ".svg"
+
+
+def test_save_media_when_no_media_then_compact_answer(monkeypatch):
+    monkeypatch.setenv("FAL_KEY", "my-secret")
+    raw = {"result": {"media": "https://cdn/paid.png"}, "key": _io.api_key("FAL_KEY"), "data": "x" * 5000}
+    with pytest.raises(BackendError, match=r"https://cdn/paid\.png") as caught:
+        _io.save_media([], request(), raw=raw)
+    assert "my-secret" not in str(caught.value)
+    assert len(str(caught.value)) < 300
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("length", ["1000", None])
+def test_download_when_oversize_then_refused_once(wire, tmp_path, monkeypatch, direction, length):
+    from twat_genai.backends import _output
+
+    headers = {"content-length": length} if length else {}
+    wire.handler = lambda request: httpx.Response(200, stream=httpx.ByteStream(PNG), headers=headers)
+    url = "https://cdn.test/large.png"
+    limit = 100 if length else 4
+    monkeypatch.setattr(_io, "MAX_INPUT_BYTES", limit)
+    monkeypatch.setattr(_output, "MAX_OUTPUT_BYTES", limit)
+    with pytest.raises(BackendError, match="limit"):
+        if direction == "input":
+            _io.read_media(url)
+        else:
+            _io.save_media([url], request())
+    assert len(wire.requests) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_when_deadline_expires_then_cleaned_up(wire, tmp_path, monkeypatch):
+    from twat_genai.backends import _output
+
+    now = [0]
+    monkeypatch.setattr(_output.time, "monotonic", lambda: now[0])
+
+    def slow(req):
+        now[0] += 10000
+        return httpx.Response(200, content=PNG)
+
+    wire.handler = slow
+    with pytest.raises(BackendError, match="time limit"):
+        _io.save_media(["https://cdn.test/slow"], request())
+    assert len(wire.requests) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("status", [302, 403])
+def test_download_when_redirect_or_error_then_body_not_buffered(wire, monkeypatch, status):
+    class Unused(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("An unused response body bypassed the size limit")
+
+    monkeypatch.setattr(_io, "MAX_INPUT_BYTES", len(PNG))
+    replies = iter(
+        [
+            httpx.Response(status, headers={"location": "/final", "content-length": "10000"}, stream=Unused()),
+            httpx.Response(200, content=PNG),
+        ]
+    )
+    wire.handler = lambda request: next(replies)
+    if status == 302:
+        assert _io.read_media("https://cdn.test/a")[0] == PNG
+    else:
+        with pytest.raises(BackendError, match="403"):
+            _io.read_media("https://cdn.test/a")
+
+
+def test_download_when_timeout_spends_budget_then_no_retry(wire, monkeypatch):
+    from twat_genai.backends import _http
+
+    now = [0]
+    monkeypatch.setattr(_http.time, "monotonic", lambda: now[0])
+
+    def timeout(req):
+        now[0] += _http.READ_TIMEOUT
+        raise httpx.ReadTimeout("slow")
+
+    wire.handler = timeout
+    with pytest.raises(BackendError, match="time limit"):
+        _io.read_media("https://cdn.test/a")
+    assert len(wire.requests) == 1
+
+
+def test_save_media_when_output_aliases_local_result_then_refused(tmp_path):
+    source = tmp_path / "source.png"
+    source.write_bytes(PNG)
+    target = tmp_path / "out.png"
+    target.hardlink_to(source)
+    with pytest.raises(BackendError, match="same file"):
+        _io.save_media([source], request(output=target, overwrite=True))
+    assert target.samefile(source)
+
+
+def test_download_when_content_length_is_invalid_then_backend_error(wire):
+    wire.handler = lambda req: httpx.Response(200, stream=httpx.ByteStream(PNG), headers={"content-length": "invalid"})
+    with pytest.raises(BackendError, match="Content-Length"):
+        _io.read_media("https://cdn.test/a")
+    assert len(wire.requests) == 1

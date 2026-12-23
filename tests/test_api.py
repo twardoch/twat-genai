@@ -116,3 +116,49 @@ def test_package_when_imported_then_exports_exist():
 def test_version_when_built_then_semver_and_not_a_placeholder():
     assert re.fullmatch(r"\d+\.\d+\.\d+([a-zA-Z0-9.+-]*)", twat_genai.__version__)
     assert twat_genai.__version__ != "0.0.0"
+
+
+def test_dry_run_when_key_known_then_redacted(monkeypatch):
+    from twat_genai.backends import _io
+
+    monkeypatch.setenv("OPENAI_API_KEY", "my-secret")
+    key = _io.api_key("OPENAI_API_KEY")
+    request = twat_genai.MediaRequest("t2i", "test")
+    raw = Recorder().dry_run_result(request, f"https://host/{key}", [{"key": key}]).raw
+    assert raw == {"dry_run": True, "url": "https://host/***", "payload": [{"key": "***"}]}
+    assert str(BackendError(f"echo {key}")) == "echo ***"
+
+
+def test_query_when_options_given_then_forwarded(recorder, monkeypatch):
+    def lookup(self, job_id, *, output, overwrite):
+        assert (job_id, output, overwrite) == ("42", Path("result.png"), True)
+        return MediaResult("recorder", "t2i", job_id=job_id)
+
+    monkeypatch.setattr(recorder, "query", lookup)
+    assert query("recorder", "42", output="result.png", overwrite=True).job_id == "42"
+
+
+@pytest.mark.parametrize("name", ["images", "mask", "tail", "tail_frame", "mask_image", "tail_image"])
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_generate_when_output_aliases_input_then_refused(recorder, tmp_path, name, alias):
+    source = tmp_path / "input.png"
+    source.write_bytes(b"keep")
+    target = tmp_path / "out.png"
+    if alias == "symlink":
+        target.symlink_to(source)
+    elif alias == "hardlink":
+        target.hardlink_to(source)
+    else:
+        target = source
+    inputs = {"images": ["https://cdn.test/a", source]} if name == "images" else {name: str(source)}
+    with pytest.raises(BackendError, match="same file"):
+        generate("t2i", "test", backend="recorder", output=target, overwrite=True, **inputs)
+    assert recorder.request is None
+    assert target.read_bytes() == b"keep"
+
+
+def test_query_when_output_exists_then_no_backend(recorder, tmp_path):
+    target = tmp_path / "result.png"
+    target.touch()
+    with pytest.raises(BackendError, match="Output exists"):
+        query("recorder", "42", output=target)

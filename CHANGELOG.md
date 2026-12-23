@@ -23,6 +23,10 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Changed
 
+- `query` checks once and saves completed media, including data URIs, with the same `output` and `overwrite` options as `generate`. It defaults to the current directory. New fal job IDs include the operation. Legacy IDs remain readable.
+- The CLI accepts backend options in a single `--params` JSON object. Unknown flags and invalid booleans stop generation before submission. Python retains `**params`.
+- fal requires a non-empty prompt even when the endpoint ignores it, including upscalers.
+- Local results can be copied from a `Path`. Remote input and result downloads have size and time limits. SVG results keep their extension and non-media responses are rejected.
 - A paid job is submitted exactly once. Reads and polls are tried at most three times. If the answer to a submission is lost, the error says that the job may have been accepted.
 - Existing files are never replaced without `overwrite`. An explicit output path is checked before submission; generated names move to the next free number. Downloads are written to a temporary file and renamed.
 - Errors after submission include the job ID, the saved files and the result URLs.
@@ -34,6 +38,9 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 ### Fixed
 
+- Authenticated reads drop caller headers across origins. Read-only POST polls can retry but cannot redirect. Known API keys are redacted from errors, logs, dry runs and response metadata.
+- Temporary polling outages return resumable IDs. Interrupting a fal wait logs the IDs. Seam warnings preserve uncertain submission outcomes, and unreadable paid answers retain redacted evidence.
+- Output paths that alias input images, masks or tail frames are refused even with overwrite enabled.
 - Results that arrived as base64 (OpenAI), `inlineData` (Gemini) or raw bytes (Chutes) were discarded after being paid for.
 - fal image sizes were sent in fields that the FLUX endpoints do not have, and were ignored.
 - fal submissions no longer go through the SDK, which repeats a failed POST up to ten times.
@@ -44,9 +51,14 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 
 - The verbs `image`, `video`, `list-providers` and `list-models`, the `TwatGenAiCLI` class, the `engines` and `core` packages, `ProviderName`, the per-medium request classes, the provider client classes and the unused Midjourney prompt parser.
 - fal models `canny`, `drct` and `ccsr`, whose endpoints fal no longer publishes. The Recraft upscalers moved to fal's current endpoints.
-- `*_metadata.json` files next to fal images; the same facts are in `MediaResult.raw`.
+- The `filename_prefix`, `filename_suffix` and output subdirectory options. Choose a file or directory with `output`.
+- The `*_metadata.json` files next to fal images. fal generation now includes `job_ids`, `endpoint` and the compacted submitted `payload` alongside provider results in `MediaResult.raw`.
 - Implicit `.env` loading. Export the keys, or run `uv run --env-file .env twat-genai …`.
 - Dependencies `twat`, `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
+
+### Verification
+
+- The shared backend review added offline regressions for redirects, key handling, paid submissions, resumable jobs, transfer limits, output protection, Fire options and child processes. All 281 tests passed with 97% coverage. Ruff lint, formatting and strict mypy passed.
 
 ## [Unreleased]
 

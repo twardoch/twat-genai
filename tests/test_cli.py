@@ -54,7 +54,9 @@ def test_generate_when_all_options_then_strings_stay_strings(run, calls, tmp_pat
     prompt_file.write_text("from file")
     code, out, _ = run(
         *("generate", "i2i", "--prompt", "123", "--prompt-file", str(prompt_file), "--backend=fal", "--model", "1e5"),
-        *("--images", "a.png,b.png", "--output=7", "--overwrite", "--dry-run", "--num-images=2", "--size=1024x768"),
+        *("--images", "a.png,b.png", "--output=7", "--overwrite", "--dry-run"),
+        "--params",
+        '{"num_images":2,"size":"1024x768"}',
     )
     assert code == 0
     args, kwargs = calls[0]
@@ -76,13 +78,46 @@ def test_generate_when_all_options_then_strings_stay_strings(run, calls, tmp_pat
 
 def test_generate_when_lowercase_booleans_then_not_truthy_strings(run, calls):
     code, _, _ = run(
-        *("generate", "t2i", "--prompt=true", "--backend=fal", "--overwrite=false", "--dry-run=FALSE"),
-        *("--expand=false", "--wait=false", "--sync-mode=true", "--quality=high"),
+        *(
+            "generate",
+            "t2i",
+            "--prompt=true",
+            "--backend=fal",
+            "--overwrite=false",
+            "--dry_run=false",
+            "--verbose=FaLsE",
+        ),
+        '--params={"expand":false,"wait":false,"sync_mode":true,"quality":"high"}',
     )
     args, kwargs = calls[0]
     assert (code, args) == (0, ("t2i", "true")), "a prompt is never turned into a boolean"
     assert (kwargs["overwrite"], kwargs["dry_run"], kwargs["expand"], kwargs["wait"]) == (False,) * 4
     assert (kwargs["sync_mode"], kwargs["quality"]) == (True, "high")
+
+
+@pytest.mark.parametrize("flag", ["--overwrite=no", "--dry_run=yes", "--verbose=1", "--dry-run=0", "--overwrite="])
+def test_generate_when_invalid_boolean_then_no_call(run, calls, flag):
+    code, out, err = run("generate", "t2i", "--prompt=x", "--backend=fal", flag)
+    assert (code, out, calls) == (1, "", []), "invalid booleans must fail before dispatch"
+    assert "true" in err and "false" in err
+
+
+@pytest.mark.parametrize("entry", [cli.main, cli.cmd_generate])
+@pytest.mark.parametrize("flag", ["--dryrun", "--overwite", "--size=1024x768", "--quality", "--unknown", "-z"])
+def test_generate_when_unknown_option_then_no_call(run, calls, entry, flag):
+    verb = ["generate"] if entry is cli.main else []
+    code, out, err = run(*verb, "t2i", "--prompt=x", "--backend=fal", flag, entry=entry)
+    assert (code, out, calls) == (1, "", []), "unexpected flags must never submit a job"
+    assert flag.partition("=")[0] in err and "--params" in err
+
+
+@pytest.mark.parametrize(
+    "params", ["bad", "null", "[]", '{"backend":"fal"}', '{"dry_run":false}', '{"overwrite":true}']
+)
+def test_generate_when_invalid_params_then_no_call(run, calls, params):
+    code, out, err = run("generate", "t2i", "--prompt=x", "--backend=fal", "--params", params)
+    assert (code, out, calls) == (1, "", []), "backend values must not override built-in options"
+    assert "--params" in err
 
 
 @pytest.mark.parametrize(
@@ -129,14 +164,18 @@ def test_listing_verbs_print_json(run):
 def test_query_when_numeric_id_then_kept_as_text(run, monkeypatch):
     seen = []
 
-    def query(backend, job_id):
-        seen.append(job_id)
+    def query(backend, job_id, *, output=None, overwrite=False):
+        seen.append((job_id, output, overwrite))
         return MediaResult(backend, "t2v", job_id=job_id)
 
     monkeypatch.setattr(api, "query", query)
-    code, out, _ = run("query", "fal", "0012e5")
-    assert (code, seen) == (0, ["0012e5"])
+    code, out, _ = run("query", "fal", "0012e5", "--output=7", "--overwrite=false")
+    assert (code, seen) == (0, [("0012e5", "7", False)])
     assert json.loads(out)["job_id"] == "0012e5"
+    assert run("fal", "R", "--overwrite=TrUe", entry=cli.cmd_query)[0] == 0
+    assert seen[-1] == ("R", None, True)
+    assert run("query", "fal", "R", "--overwrite=no")[0] == 1
+    assert len(seen) == 2, "invalid overwrite must not reach query"
 
 
 def test_version_and_package_main(run):
@@ -153,7 +192,7 @@ def test_scripts_when_declared_then_match_the_verbs():
 
 
 @pytest.mark.parametrize("args", [["--help"], ["generate", "--help"], ["backends"], ["models", "fal"]])
-def test_cli_when_only_core_dependencies_then_works(args):
+def test_cli_when_only_core_dependencies_then_works(args, wire):
     code = (
         "import sys\n"
         "for name in ('PIL', 'fal_client', 'twat_os', 'openai', 'google', 'twat_image', 'twat_video', 'numpy'):\n"
@@ -163,15 +202,34 @@ def test_cli_when_only_core_dependencies_then_works(args):
         "from twat_genai.__main__ import main\n"
         "main()\n"
     )
-    done = subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True, timeout=60, check=False)
+    wire.allowed_cli = [sys.executable, "-c", code, *args]
+    done = subprocess.run(wire.allowed_cli, capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     assert done.stdout + done.stderr
 
 
-def test_import_when_package_loaded_then_no_backend_is():
+def test_import_when_package_loaded_then_no_backend_is(wire):
     code = "import sys, twat_genai; print([m for m in sys.modules if m.startswith('twat_genai.backends.')])"
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
+    wire.allowed_cli = [sys.executable, "-c", code]
+    done = subprocess.run(wire.allowed_cli, capture_output=True, text=True, timeout=60, check=True)
     assert set(json.loads(done.stdout.replace("'", '"'))) == {
         "twat_genai.backends.base",
         "twat_genai.backends.registry",
     }
+
+
+def test_wire_when_launching_child_then_blocked():
+    with pytest.raises(AssertionError, match="child process"):
+        subprocess.run(["nonexistent-test-executable"], check=True)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-", "generate", "t2i", "--backend=fal", "--prompt=x", "--dryrun"],
+        ["generate", "t2i", "--backend=fal", "--prompt=x", "-", "--dry-run"],
+    ],
+)
+def test_generate_when_fire_separator_would_hide_flags_then_no_call(run, calls, args):
+    code, out, _ = run(*args)
+    assert (code, out, calls) == (1, "", []), "Fire separators must never hide safety flags"

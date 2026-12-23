@@ -44,6 +44,6 @@ class OpenAIBackend(Backend):
         if request.dry_run:
             return self.dry_run_result(request, url, payload)
         headers = {"Authorization": f"Bearer {_io.api_key('OPENAI_API_KEY')}"}
-        raw = _http.parse_json(_http.post(url, headers=headers, json=payload))
-        files, urls = _io.save_media(_io.media_items(raw), request)
+        raw = _http.submit_json(url, headers=headers, json=payload)
+        files, urls = _io.save_media(_io.media_items(raw), request, raw=raw)
         return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(raw))

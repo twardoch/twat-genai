@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from twat_genai.backends import _io
+from twat_genai.backends._secrets import redact
 from twat_genai.backends.base import Backend, BackendError, MediaRequest, MediaResult
 from twat_genai.backends.fal import canvas, jobs
 from twat_genai.backends.fal.catalog import GENFILL_ENDPOINT, MODELS, FalModel, find_model
@@ -88,32 +90,35 @@ class FalBackend(Backend):
             ({"prompt": prompt} if model.takes_prompt else {}) | ({"loras": loras} if loras else {}) | shared
             for loras, prompt in spelled
         ]
+        payload = payloads if len(payloads) > 1 else payloads[0]
         if request.dry_run:
             url = f"{jobs.QUEUE_URL}/{model.endpoint}"
-            return self.dry_run_result(request, url, payloads if len(payloads) > 1 else payloads[0])
+            return self.dry_run_result(request, url, payload)
 
-        job_ids = jobs.submit_all(model.endpoint, payloads)
-        logger.info(f"fal jobs: {', '.join(job_ids)}")
+        job_ids = jobs.submit_all(request.operation, model.endpoint, payloads)
+        logger.info(redact(f"fal jobs: {', '.join(job_ids)}"))
+        raw = _io.compact({"job_ids": job_ids, "endpoint": model.endpoint, "payload": payload})
         if not wait:
-            return MediaResult(self.name, request.operation, job_id=",".join(job_ids))
+            return MediaResult(self.name, request.operation, job_id=",".join(job_ids), raw=raw)
         collected = jobs.collect(job_ids, timeout)
         if border > 0:
             texts = dict(zip(job_ids, (prompt for _, prompt in spelled), strict=True))
-            collected = self._blend_seams(shared, collected, texts, border, timeout)
-        return self._finish(request, collected)
+            collected = self._blend_seams(shared, collected, texts, border, timeout, raw)
+        return self._finish(request, collected, raw)
 
-    def query(self, job_id: str) -> MediaResult:
-        """Look once at each of the comma-separated jobs. The operation is inferred."""
-        job_ids = [item.strip() for item in job_id.split(",")]
-        collected = jobs.collect(job_ids, timeout=0)
-        endpoints = {model.endpoint: model.operation for model in MODELS.values()}
-        operation = endpoints.get(job_ids[0].rpartition("/")[0], "i2i")
-        self._raise_failures(collected, ())
-        items = [item for output in collected.done.values() for item in _io.media_items(output)]
-        urls = tuple(item for item in items if _io.is_url(item))
-        return MediaResult(
-            self.name, operation, urls=urls, job_id=",".join(collected.running) or None, raw=self._raw(collected)
-        )
+    def query(self, job_id: str, *, output: Path | None = None, overwrite: bool = False) -> MediaResult:
+        """Check each job once and save the finished results without submitting anything."""
+        parts = [jobs.split_id(item) for item in job_id.split(",")]
+        operation, endpoint, request_id = parts[0]
+        if any(op != operation for op, _, _ in parts):
+            msg = "Query fal jobs for one operation at a time"
+            raise BackendError(msg)
+        request = MediaRequest(operation, f"fal-{request_id}", output=output, overwrite=overwrite)
+        _io.validate_output(request)
+        _io.prepare_output(request)
+        job_ids = [f"{op}:{model}/{rid}" for op, model, rid in parts]
+        collected = jobs.collect(job_ids, timeout=None)
+        return self._finish(request, collected, _io.compact({"job_ids": job_ids, "endpoint": endpoint}))
 
     def _inputs(self, request: MediaRequest, model: FalModel, params: dict[str, Any], upload: Upload) -> dict[str, Any]:
         """Build the payload fields that all prompts share, uploading local images."""
@@ -165,6 +170,7 @@ class FalBackend(Backend):
         texts: dict[str, str],
         border: float,
         timeout: float,
+        raw: dict[str, Any],
     ) -> jobs.Collected:
         """Repaint the seam of each finished outpaint; keep the plain outpaint if that fails."""
         size, target = tuple(shared["original_image_size"]), tuple(shared["canvas_size"])
@@ -176,28 +182,39 @@ class FalBackend(Backend):
                 mask_url = jobs.upload(canvas.seam_mask(size, target, thickness), "image/png")
                 image_url = _io.media_items(output)[0]
                 payload = {"prompt": texts[job_id], "image_url": image_url, "mask_url": mask_url}
-                second = jobs.collect([jobs.submit(GENFILL_ENDPOINT, payload)], timeout)
+                seam_id = jobs.submit("i2i", GENFILL_ENDPOINT, payload)
+                seam = {"job_id": seam_id, "endpoint": GENFILL_ENDPOINT, "payload": payload}
+                raw.setdefault("seams", []).append(_io.compact(seam))
+                second = jobs.collect([seam_id], timeout)
             except (BackendError, IndexError) as err:
-                logger.warning(f"Seam blending was not submitted; keeping the plain outpaint: {err}")
+                logger.warning(redact(f"Seam blending did not finish; keeping the plain outpaint: {err}"))
                 continue
             for failed_id, failure in second.failed.items():
-                logger.warning(f"Seam job {failed_id} failed; keeping the plain outpaint: {failure}")
+                logger.warning(redact(f"Seam job {failed_id} failed; keeping the plain outpaint: {failure}"))
             collected.running += second.running
             for blended in second.done.values():
                 collected.done[job_id] = blended
         return collected
 
-    def _finish(self, request: MediaRequest, collected: jobs.Collected) -> MediaResult:
+    def _finish(self, request: MediaRequest, collected: jobs.Collected, raw: dict[str, Any]) -> MediaResult:
         """Save everything that finished before reporting what did not."""
         everything = ",".join([*collected.done, *collected.running, *collected.failed])
         files: tuple[Any, ...] = ()
         urls: tuple[str, ...] = ()
         if collected.done:
-            items = [item for output in collected.done.values() for item in _io.media_items(output)]
-            files, urls = _io.save_media(items, request, job_id=everything)
+            raw = self._raw(collected) | raw
+            items: list[str] = []
+            for job_id, answer in collected.done.items():
+                if media := _io.media_items(answer):
+                    items.extend(media)
+                else:
+                    msg = f"The provider returned no media. Answer: {_io.compact(answer)}"
+                    collected.failed[job_id] = BackendError(msg)
+            if items:
+                files, urls = _io.save_media(items, request, job_id=everything, raw=raw)
         self._raise_failures(collected, files)
         running = ",".join(collected.running) or None
-        return MediaResult(self.name, request.operation, files, urls, job_id=running, raw=self._raw(collected))
+        return MediaResult(self.name, request.operation, files, urls, job_id=running, raw=raw)
 
     @staticmethod
     def _raise_failures(collected: jobs.Collected, files: tuple[Any, ...]) -> None:
@@ -205,12 +222,8 @@ class FalBackend(Backend):
             return
         facts = [f"fal job {job_id}: {err}" for job_id, err in collected.failed.items()]
         facts += [f"Saved: {', '.join(map(str, files))}"] if files else []
-        done = [] if files else list(collected.done)
-        facts += (
-            [f"Other jobs, fetch with query: {','.join([*done, *collected.running])}"]
-            if done + collected.running
-            else []
-        )
+        if collected.running:
+            facts.append(f"Other jobs, fetch with query: {','.join(collected.running)}")
         raise BackendError("\n".join(facts))
 
     @staticmethod

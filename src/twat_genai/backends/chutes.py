@@ -90,6 +90,9 @@ class ChutesBackend(Backend):
         headers = {"Authorization": f"Bearer {_io.api_key('CHUTES_API_KEY', 'CHUTES_API_TOKEN')}"}
         timeout = VIDEO_TIMEOUT if request.operation.endswith("v") else IMAGE_TIMEOUT
         response = _http.post(chute.url, headers=headers, timeout=timeout, json=payload)
-        raw, items = _io.read_answer(response)
-        files, urls = _io.save_media(items, request)
+        try:
+            raw, items = _io.read_answer(response)
+        except BackendError as err:
+            raise _http.submission_error(response, err) from err
+        files, urls = _io.save_media(items, request, raw=raw)
         return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(raw))

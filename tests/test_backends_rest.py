@@ -11,6 +11,7 @@ import pytest
 
 from tests.conftest import PNG
 from twat_genai import BackendError, generate
+from twat_genai.backends import _http
 
 B64 = base64.b64encode(PNG).decode()
 MP4 = b"\0\0\0\x18ftypisom" + b"frames"
@@ -57,6 +58,39 @@ def test_openai_when_no_answer_then_sent_once(wire, monkeypatch):
     with pytest.raises(BackendError, match="may have been accepted"):
         generate("t2i", "a", backend="openai")
     assert len(wire.requests) == 1
+
+
+def test_post_when_error_echoes_the_key_then_redacted(wire, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "OPENAISECRET")
+    prefix = "x" * (_http.ERROR_CHARS - 14)
+    wire.handler = lambda request: httpx.Response(401, text=prefix + request.headers["authorization"])
+    with pytest.raises(BackendError, match=r"Bearer \*\*\*") as caught:
+        generate("t2i", "a", backend="openai")
+    assert "OPENAI" not in str(caught.value), "redact before truncating a message in the middle of a key"
+
+
+@pytest.mark.parametrize(
+    ("backend", "mime"), [("openai", "text/html"), ("chutes", "application/json"), ("chutes", "text/html")]
+)
+def test_generate_when_paid_answer_is_unreadable_then_redacted_evidence(wire, monkeypatch, backend, mime):
+    monkeypatch.setenv(f"{backend.upper()}_API_KEY", "TOPSECRET")
+    wire.handler = lambda request: httpx.Response(200, text="<html>failed TOPSECRET", headers={"content-type": mime})
+    with pytest.raises(BackendError, match="may have been accepted") as caught:
+        generate("t2i", "a", backend=backend)
+    assert str(caught.value).count("<html>failed ***") == 1
+    assert "TOPSECRET" not in str(caught.value)
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize("backend", ["openai", "chutes", "gemini"])
+def test_generate_when_unrecognised_answer_then_compact_evidence(wire, monkeypatch, backend):
+    monkeypatch.setenv(f"{backend.upper()}_API_KEY", "TOPSECRET")
+    wire.handler = answer(result={"media": "https://cdn.test/paid.png", "key": "TOPSECRET", "extra": "a" * 5000})
+    with pytest.raises(BackendError, match=r"returned no (media|image)") as caught:
+        generate("t2i", "a", backend=backend)
+    message = str(caught.value)
+    assert "https://cdn.test/paid.png" in message
+    assert "TOPSECRET" not in message and len(message) < 5000
 
 
 # --- gemini ---

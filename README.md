@@ -6,7 +6,7 @@ this_file: README.md
 
 One interface to image and video generation backends, for the command line and for Python. Part of the [twat](https://github.com/twardoch/twat) framework.
 
-Switching provider means changing one argument, not rewriting the call. A job you pay for is submitted once, never retried behind your back, and its result never overwrites a file.
+Switching provider means changing one argument, not rewriting the call. A job you pay for is submitted once, never retried behind your back, and existing files are protected unless you allow overwriting.
 
 ## Install
 
@@ -33,7 +33,7 @@ The operations are text to image, image to image, text to video and image to vid
 twat-genai backends                     # what is available; add t2v to filter
 twat-genai models fal                   # model names of one backend
 
-twat-genai generate t2i --backend openai --prompt "a quiet forest" --size 1024x1024
+twat-genai generate t2i --backend openai --prompt "a quiet forest" --params '{"size":"1024x1024","quality":"high"}'
 twat-genai generate i2i --backend gemini --prompt "match the lighting" --images subject.png,light.png
 twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,last.png --output clip.mp4
 ```
@@ -46,19 +46,22 @@ twat-genai generate i2v --backend chutes --prompt "waves" --images first.png,las
 | `--images` | A path or URL; several as `a.png,b.png` or `'["URL1","URL2"]'` |
 | `--model` | An ID or alias from `models`; the default depends on the backend |
 | `--output` | A file or a directory; a path without a suffix is a directory |
-| `--overwrite` | Allow replacing existing files |
-| `--dry_run` | Show the payload; needs no key and sends nothing |
+| `--overwrite` | Allow replacing existing files, except input images, masks and tail frames |
+| `--dry_run` | Show the payload without a key, upload or submission |
 | `--verbose` | Log debug messages to stderr |
+| `--params` | Backend parameters as one JSON object, e.g. `'{"seed":7,"quality":"high"}'` |
 
-Any other option goes to the backend, for example `--seed 7` or `--quality high`.
+Unknown flags stop the command before submission. Put backend options only in `--params`. Use JSON booleans such as `false` without quotes. Built-in boolean flags accept a bare flag for true, or `true` and `false` in any letter case. Python callers still pass backend options as keyword arguments.
 
 A job that is still running comes back with a `job_id`. Look it up later:
 
 ```bash
-twat-genai query fal fal-ai/flux-lora/REQUEST_ID
+twat-genai query fal t2i:fal-ai/flux-lora/REQUEST_ID --output results
 ```
 
-`query` prints the result URLs and does not download them.
+`query BACKEND JOB_ID [--output PATH] [--overwrite]` checks once and never submits. It saves finished media under the same rules as `generate`, defaulting to the current directory. The JSON includes `files`, any public `urls` and the `job_id` of any jobs still running. A polling outage during generation also returns a resumable ID. If a lookup fails, retry `query` with that ID.
+
+URL downloads are limited to 100 MiB per input and 4 GiB per result. The transfer time budgets are 60 seconds and 300 seconds respectively.
 
 ## Python
 
@@ -70,24 +73,28 @@ try:
 except BackendError as error:
     print(error)  # says what to fix, or lists the job IDs and URLs to recover
 else:
-    print(result.files or query("fal", result.job_id).urls)
+    print(result.files)
+    if result.job_id:
+        print(query("fal", result.job_id, output="out"))
 ```
 
 `list_backends(operation)` and `list_models(backend)` return plain dictionaries.
 
 ## fal
 
-Models are short names such as `flux-lora`, `flux-lora-depth`, `upscale-clarity` and `outpaint-bria`, or any full fal endpoint ID. These options are handled here; the rest go to the endpoint:
+Every operation requires a non-empty prompt, including upscalers that ignore it. New fal job IDs include the operation. Older IDs still work, with `i2i` assumed for endpoints outside the catalogue.
 
-- `--size`: `1024x768`, `16:9`, or a fal preset such as `square_hd`. When outpainting, the target canvas.
-- `--lora`: a phrase from the LoRA library, or `path[:scale]`; separate several with `;`.
-- `--expand`: turn `"a {red,blue} car; a dog"` into three prompts. **Each is a paid job.**
-- `--border`: with `outpaint-bria`, the percentage of the short side to repaint along the seam. **This is a second paid job.**
-- `--wait=False`, `--timeout`: return a `job_id` at once, or after that many seconds (900 by default).
+Models are short names such as `flux-lora`, `flux-lora-depth`, `upscale-clarity` and `outpaint-bria`, or any full fal endpoint ID. These keys in `--params` control fal generation. Other keys go to the endpoint.
+
+- Set `size` to `1024x768`, `16:9` or a fal preset such as `square_hd`. For outpainting this sets the target canvas.
+- Set `lora` to a phrase from the LoRA library or `path[:scale]`. Separate several with `;`.
+- With `"expand": true`, the prompt `"a {red,blue} car; a dog"` becomes three prompts. **Each is a paid job.**
+- For `outpaint-bria`, `border` sets the seam width as a percentage of the short side. **Repainting the seam is a second paid job.**
+- Set `"wait": false` to return a `job_id` immediately. Otherwise `timeout` limits the wait in seconds (900 by default).
 
 ```bash
-twat-genai generate t2i --backend fal --prompt "a cat" --lora "shou_xin; owner/style:0.8"
-twat-genai generate i2i --backend fal --model outpaint-flux --images photo.png --size 1536x1024 --prompt "a beach"
+twat-genai generate t2i --backend fal --prompt "a cat" --params '{"lora":"shou_xin; owner/style:0.8"}'
+twat-genai generate i2i --backend fal --model outpaint-flux --images photo.png --params '{"size":"1536x1024"}' --prompt "a beach"
 ```
 
 The LoRA library is a JSON file of `{"phrase": [{"url": "owner/model", "scale": 1.0}]}`. `TWAT_GENAI_LORA_LIB` points to your own; otherwise `loras.json` in the twat data folder is used, then the bundled one.
@@ -96,7 +103,8 @@ The LoRA library is a JSON file of `{"phrase": [{"url": "owner/model", "scale": 
 
 1. Subclass `Backend` from `twat_genai.backends.base`; its docstring lists the rules.
 2. Add one line to `BACKENDS` in `twat_genai/backends/registry.py`.
-3. Use `backends/_io.py` for keys, images and output files, and `backends/_http.py` for requests.
+3. Use `backends/_io.py` for keys, images and output files. Pass a `Path` for a local result so `save_media` can stream a copy. Strings are URLs or data URIs.
+4. Use `_http.submit_json` for paid JSON submissions. Only use `_http.get_json(method="POST", ...)` for free, read-only polls. They can run up to three times.
 
 ```bash
 uvx hatch test

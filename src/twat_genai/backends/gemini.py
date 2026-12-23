@@ -65,8 +65,8 @@ class GeminiBackend(Backend):
             return self.dry_run_result(request, url, payload)
         # A header, not ?key=, so the key cannot end up in logs or error messages.
         headers = {"x-goog-api-key": _io.api_key("GEMINI_API_KEY", "GOOGLE_API_KEY")}
-        raw = _http.parse_json(_http.post(url, headers=headers, json=payload))
-        files, urls = _io.save_media(response_images(raw), request)
+        raw = _http.submit_json(url, headers=headers, json=payload)
+        files, urls = _io.save_media(response_images(raw), request, raw=raw)
         return MediaResult(self.name, request.operation, files, urls, raw=_io.compact(raw))
 
 
@@ -86,6 +86,7 @@ def response_images(raw: Mapping[str, Any]) -> list[str]:
             elif text := part.get("text"):
                 reasons.append(text.strip())
     if not images:
-        msg = f"Gemini returned no image: {'; '.join(filter(None, reasons)) or 'no reason given'}"
+        reason = "; ".join(filter(None, reasons)) or f"no reason given. Answer: {_io.compact(raw)}"
+        msg = f"Gemini returned no image: {reason}"
         raise BackendError(msg)
     return images

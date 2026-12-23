@@ -2,7 +2,7 @@
 """fal's queue: submit once, poll, fetch. The SDK is used for uploads only.
 
 The SDK's own ``submit`` retries a failed POST up to ten times, which can pay for the
-same job more than once, so jobs go through `_http.post` instead.
+same job more than once, so jobs go through `_http.submit_json` instead.
 """
 
 from __future__ import annotations
@@ -10,10 +10,14 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
+
+from loguru import logger
 
 from twat_genai.backends import _http, _io
-from twat_genai.backends.base import BackendError
+from twat_genai.backends._secrets import redact
+from twat_genai.backends.base import BackendError, Operation
+from twat_genai.backends.fal.catalog import MODELS
 
 QUEUE_URL = "https://queue.fal.run"
 APP_NAMESPACES = ("workflows", "comfy")
@@ -25,21 +29,21 @@ def auth_headers() -> dict[str, str]:
     return {"Authorization": f"Key {_io.api_key('FAL_KEY')}"}
 
 
-def submit(endpoint: str, payload: dict[str, Any]) -> str:
-    """Queue one paid job. The job ID is ``endpoint/request-id``, enough to find it again."""
-    answer = _http.parse_json(_http.post(f"{QUEUE_URL}/{endpoint}", headers=auth_headers(), json=payload))
+def submit(operation: Operation, endpoint: str, payload: dict[str, Any]) -> str:
+    """Queue one paid job and return its operation, endpoint and request ID."""
+    answer = _http.submit_json(f"{QUEUE_URL}/{endpoint}", headers=auth_headers(), json=payload)
     if not (request_id := answer.get("request_id")):
-        msg = f"fal accepted {endpoint} without returning a request ID; check your fal dashboard"
+        msg = f"fal accepted {endpoint} without returning a request ID; check your fal dashboard. {_io.compact(answer)}"
         raise BackendError(msg)
-    return f"{endpoint}/{request_id}"
+    return f"{operation}:{endpoint}/{request_id}"
 
 
-def submit_all(endpoint: str, payloads: Sequence[dict[str, Any]]) -> list[str]:
+def submit_all(operation: Operation, endpoint: str, payloads: Sequence[dict[str, Any]]) -> list[str]:
     """Queue several jobs; if one is refused, report the IDs of those already accepted."""
     job_ids: list[str] = []
     for payload in payloads:
         try:
-            job_ids.append(submit(endpoint, payload))
+            job_ids.append(submit(operation, endpoint, payload))
         except BackendError as err:
             if not job_ids:
                 raise
@@ -48,14 +52,27 @@ def submit_all(endpoint: str, payloads: Sequence[dict[str, Any]]) -> list[str]:
     return job_ids
 
 
+def split_id(job_id: str) -> tuple[Operation, str, str]:
+    """Decode an ID. Only legacy IDs need the old endpoint lookup."""
+    prefix, _, path = job_id.strip().rpartition(":")
+    endpoint, _, request_id = path.rpartition("/")
+    parts = endpoint.split("/")
+    depth = 3 if parts[0] in APP_NAMESPACES else 2
+    if len(parts) < depth or not all([*parts, request_id]) or prefix not in ("", "t2i", "i2i"):
+        msg = f"Not a fal job ID: {job_id!r}; expected operation:owner/app/request-id"
+        raise BackendError(msg)
+    if prefix:
+        return cast(Operation, prefix), endpoint, request_id
+    legacy = {model.endpoint: model.operation for model in MODELS.values()}
+    return legacy.get(endpoint, "i2i"), endpoint, request_id
+
+
 def job_url(job_id: str) -> str:
     """Rebuild a job's URL. fal keeps jobs under ``owner/app``, without the endpoint's sub-path."""
-    *endpoint, request_id = job_id.strip().split("/")
-    depth = 3 if endpoint[:1] and endpoint[0] in APP_NAMESPACES else 2
-    if len(endpoint) < depth or not all([*endpoint, request_id]):
-        msg = f"Not a fal job ID: {job_id!r}; expected owner/app/request-id"
-        raise BackendError(msg)
-    return f"{QUEUE_URL}/{'/'.join(endpoint[:depth])}/requests/{request_id}"
+    _, endpoint, request_id = split_id(job_id)
+    parts = endpoint.split("/")
+    depth = 3 if parts[0] in APP_NAMESPACES else 2
+    return f"{QUEUE_URL}/{'/'.join(parts[:depth])}/requests/{request_id}"
 
 
 def fetch(job_id: str) -> dict[str, Any] | None:
@@ -79,13 +96,21 @@ class Collected:
     failed: dict[str, BackendError] = field(default_factory=dict)
 
 
-def collect(job_ids: Sequence[str], timeout: float) -> Collected:
-    """Wait for jobs up to ``timeout`` seconds overall. One failure does not hide the others."""
+def collect(job_ids: Sequence[str], timeout: float | None) -> Collected:
+    """Wait up to ``timeout`` seconds overall, or fetch once and propagate read errors for query."""
     collected = Collected()
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout or 0)
     for job_id in job_ids:
         try:
-            output = _http.poll(lambda job_id=job_id: fetch(job_id), timeout=deadline - time.monotonic())  # type: ignore[misc]
+            if timeout is None:
+                output = fetch(job_id)
+            else:
+                output = _http.poll(lambda job_id=job_id: fetch(job_id), timeout=deadline - time.monotonic())  # type: ignore[misc]
+        except KeyboardInterrupt:
+            logger.warning(redact(f"Interrupted. Fetch with query: {','.join(job_ids)}"))
+            raise
+        except _http.ReadError:
+            raise
         except BackendError as err:
             collected.failed[job_id] = err
             continue
@@ -105,4 +130,4 @@ def upload(data: bytes, mime: str) -> str:
         raise
     except Exception as err:  # the SDK raises its own, httpx and OS errors
         msg = f"Upload to fal failed; nothing was submitted: {err}"
-        raise BackendError(msg) from err
+        raise BackendError(msg) from None

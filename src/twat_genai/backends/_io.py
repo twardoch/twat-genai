@@ -4,41 +4,61 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import math
 import mimetypes
 import os
 import re
-import tempfile
 from collections.abc import Mapping, Sequence
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from slugify import slugify
 
 from twat_genai.backends import _http
+from twat_genai.backends._output import (
+    download,
+    is_url,
+    output_path,
+    prepare_output,
+    save_media,
+    slug,
+    sniff_mime,
+    validate_output,
+)
+from twat_genai.backends._secrets import SECRETS, compact, redact
 from twat_genai.backends.base import BackendError, MediaRequest
 
-SLUG_WORDS = 6
-SLUG_CHARS = 64
+__all__ = [
+    "api_key",
+    "check_image_count",
+    "combine_prompt",
+    "compact",
+    "data_uri",
+    "is_url",
+    "make_data_uri",
+    "media_items",
+    "output_path",
+    "parse_size",
+    "pop_number",
+    "prepare_output",
+    "read_answer",
+    "read_media",
+    "require_extra",
+    "save_media",
+    "slug",
+    "sniff_mime",
+    "to_base64",
+    "validate_output",
+]
+
+MAX_INPUT_BYTES = 100 * 1024**2
 RATIO_LONG_SIDE = 1024
 RATIO_STEP = 8
-RAW_STRING_CHARS = 2000
 BASE64_MEDIA = re.compile(r"[A-Za-z0-9+/]{64}")  # too long without a space to be a message
-SUFFIXES = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "image/avif": ".avif",
-    "video/mp4": ".mp4",
-    "video/webm": ".webm",
-    "video/quicktime": ".mov",
-}
 
 
 def require_extra(module: str, extra: str) -> ModuleType:
@@ -54,6 +74,7 @@ def api_key(*names: str) -> str:
     """Return the first non-empty environment variable among ``names``."""
     for name in names:
         if value := os.environ.get(name, "").strip():
+            SECRETS.add(value)
             return value
     msg = f"No API key. Set {' or '.join(names)}"
     raise BackendError(msg)
@@ -108,11 +129,6 @@ def pop_number(params: dict[str, Any], name: str, default: float) -> float:
 # --- Input images ---
 
 
-def is_url(source: str) -> bool:
-    """Tell http(s) URLs from local paths."""
-    return source.lower().startswith(("http://", "https://"))
-
-
 def check_image_count(request: MediaRequest, maximum: int) -> None:
     """Reject images the model would silently ignore."""
     if len(request.images) > maximum:
@@ -120,28 +136,12 @@ def check_image_count(request: MediaRequest, maximum: int) -> None:
         raise BackendError(msg)
 
 
-def sniff_mime(data: bytes) -> str | None:
-    """Recognise common image and video formats by their first bytes."""
-    if data.startswith(b"\x89PNG"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"GIF8"):
-        return "image/gif"
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.startswith(b"\x1a\x45\xdf\xa3"):
-        return "video/webm"
-    if data[4:8] == b"ftyp":
-        brands = {b"avif": "image/avif", b"avis": "image/avif", b"qt  ": "video/quicktime"}
-        return brands.get(data[8:12], "video/mp4")
-    return None
-
-
 def read_media(source: str) -> tuple[bytes, str]:
     """Return the bytes and MIME type of a local file or http(s) URL."""
     if is_url(source):
-        data = _http.read(source, lambda response: response.read())
+        with BytesIO() as stream:
+            download(source, stream, limit=MAX_INPUT_BYTES, timeout=_http.READ_TIMEOUT)
+            data = stream.getvalue()
     else:
         try:
             data = Path(source).expanduser().read_bytes()
@@ -217,143 +217,6 @@ def read_answer(response: httpx.Response) -> tuple[dict[str, Any], list[str] | l
         return raw, media_items(raw)
     data = response.content
     if not data or not (sniff_mime(data) or mime.startswith(("image/", "video/", "audio/"))):
-        msg = f"Expected media, received {mime or 'unknown data'}: {data[: _http.ERROR_CHARS]!r}"
+        msg = f"Expected media, received {mime or 'unknown data'}: {redact(response.text)[: _http.ERROR_CHARS]!r}"
         raise BackendError(msg)
     return {}, [data]
-
-
-def compact(value: Any) -> Any:
-    """Copy JSON data with long strings, mostly base64 media, replaced by their length."""
-    if isinstance(value, Mapping):
-        return {key: compact(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [compact(item) for item in value]
-    if isinstance(value, str) and len(value) > RAW_STRING_CHARS:
-        return f"{value[:40]}… ({len(value)} characters)"
-    return value
-
-
-# --- Output files ---
-
-
-def slug(prompt: str) -> str:
-    """Name a file after the first words of the prompt."""
-    words = " ".join(prompt.split()[:SLUG_WORDS])
-    return slugify(words, max_length=SLUG_CHARS, word_boundary=True) or "generated-media"
-
-
-def output_path(request: MediaRequest, suffix: str, *, index: int = 1, count: int = 1) -> Path:
-    """Choose the path for one output; ``index`` counts from 1.
-
-    An existing directory, or a path without a suffix, is a directory. An explicit file
-    name is kept as given, even when its suffix does not match the data.
-    """
-    target = request.output
-    if target is None or target.is_dir() or not target.suffix:
-        target = (target or Path.cwd()) / f"{slug(request.prompt)}{suffix}"
-    return target.with_stem(f"{target.stem}-{index}") if count > 1 else target
-
-
-def prepare_output(request: MediaRequest) -> None:
-    """Create the output folder up front, so a bad path fails before anything is paid for."""
-    folder = output_path(request, ".tmp").parent
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-    except OSError as err:
-        msg = f"Cannot create output folder {folder}: {err.strerror or err}"
-        raise BackendError(msg) from err
-    if not os.access(folder, os.W_OK):
-        msg = f"Output folder is not writable: {folder}"
-        raise BackendError(msg)
-
-
-def _claim(target: Path) -> Path:
-    """Reserve a free name by creating it. A finished paid result must not fail on a clash."""
-    candidate, number = target, 1
-    while True:
-        try:
-            candidate.open("xb").close()
-        except FileExistsError:
-            number += 1
-            candidate = target.with_stem(f"{target.stem}-{number}")
-        else:
-            return candidate
-
-
-def _publish(partial: Path, target: Path, *, overwrite: bool) -> Path:
-    """Move a finished temporary file into place without replacing anything unasked."""
-    partial.chmod(0o644)
-    if not overwrite:
-        target = _claim(target)
-    partial.replace(target)
-    return target
-
-
-def _write_item(item: str | bytes, stream: Any) -> str:
-    """Write one result to ``stream`` and return the MIME type its source declared."""
-    if isinstance(item, bytes):
-        stream.write(item)
-        return ""
-    if item.startswith("data:"):
-        header, _, encoded = item.partition(",")
-        try:
-            stream.write(base64.b64decode(encoded, validate=True))
-        except binascii.Error as err:
-            msg = "The provider returned invalid base64 data"
-            raise BackendError(msg) from err
-        return header.removeprefix("data:").split(";")[0]
-
-    def save(response: httpx.Response) -> str:
-        stream.seek(0)
-        stream.truncate()
-        for chunk in response.iter_bytes():
-            stream.write(chunk)
-        return str(response.headers.get("content-type", "")).split(";")[0].strip().lower()
-
-    return _http.read(item, save, timeout=_http.WRITE_TIMEOUT)
-
-
-def _save_one(item: str | bytes, request: MediaRequest, index: int, count: int) -> Path:
-    folder = output_path(request, ".tmp", index=index, count=count).parent
-    folder.mkdir(parents=True, exist_ok=True)  # for backends called without the api module
-    descriptor, name = tempfile.mkstemp(dir=folder, prefix=".twat-genai-", suffix=".part")
-    partial = Path(name)
-    try:
-        with os.fdopen(descriptor, "w+b") as stream:
-            declared = _write_item(item, stream)
-            stream.seek(0)
-            head = stream.read(16)
-        mime = sniff_mime(head) or declared
-        if not head or mime.startswith("text/") or mime == "application/json":
-            msg = f"Expected media, received {mime or 'nothing'}"
-            raise BackendError(msg)
-        fallback = ".mp4" if request.operation.endswith("v") else ".png"
-        target = output_path(request, SUFFIXES.get(mime, fallback), index=index, count=count)
-        return _publish(partial, target, overwrite=request.overwrite)
-    finally:
-        partial.unlink(missing_ok=True)
-
-
-def save_media(
-    items: Sequence[str | bytes], request: MediaRequest, *, job_id: str | None = None
-) -> tuple[tuple[Path, ...], tuple[str, ...]]:
-    """Save URLs, data URIs or raw bytes, and return ``(files, urls)`` for the result.
-
-    Each file is written under a temporary name and renamed when complete. The items are
-    already paid for, so an error lists what was saved and every URL still to fetch.
-    """
-    if not items:
-        msg = f"The provider returned no media{f' for job {job_id}' if job_id else ''}"
-        raise BackendError(msg)
-    urls = tuple(item for item in items if isinstance(item, str) and is_url(item))
-    files: list[Path] = []
-    for index, item in enumerate(items, start=1):
-        try:
-            files.append(_save_one(item, request, index, len(items)))
-        except (BackendError, OSError) as err:
-            facts = [f"Generation finished, but output {index} was not saved: {err}"]
-            facts += [f"Job: {job_id}"] if job_id else []
-            facts += [f"Saved: {', '.join(map(str, files))}"] if files else []
-            facts += [f"URLs: {' '.join(urls)}"] if urls else []
-            raise BackendError("\n".join(facts)) from err
-    return tuple(files), urls

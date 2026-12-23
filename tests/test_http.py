@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -59,6 +61,48 @@ def test_get_json_when_temporary_failure_then_retried(wire):
     assert _http.get_json(URL) == {"ok": 1}
 
 
+@pytest.mark.parametrize("target", ["https://cdn.test/x", "http://api.test/x", "https://api.test:8443/x"])
+def test_read_when_redirected_to_another_host_then_key_headers_are_dropped(wire, target):
+    headers = {"x-goog-api-key": "KEY1", "Authorization": "Bearer KEY2"}
+    replies = iter([httpx.Response(302, headers={"location": target}), httpx.Response(200, json={"ok": 1})])
+    wire.handler = lambda request: next(replies)
+    assert _http.get_json(URL, headers=headers) == {"ok": 1}
+    assert wire.requests[0].headers["x-goog-api-key"] == "KEY1"
+    assert all("KEY" not in value for value in wire.requests[1].headers.values())
+
+
+def test_read_when_redirected_within_origin_then_key_headers_are_kept(wire):
+    replies = iter([httpx.Response(302, headers={"location": "/x"}), httpx.Response(200, json={})])
+    wire.handler = lambda request: next(replies)
+    _http.get_json(URL, headers={"x-api-key": "KEY"})
+    assert wire.requests[1].headers["x-api-key"] == "KEY"
+
+
+def test_read_when_redirect_loop_then_stop_at_client_limit(wire):
+    wire.handler = lambda request: httpx.Response(302, headers={"location": "/x"})
+    with pytest.raises(BackendError, match="redirect"):
+        _http.get_json(URL, headers={"x-api-key": "KEY"})
+    with _http.new_client(timeout=1) as client:
+        assert len(wire.requests) == 1 + client.max_redirects
+
+
+def test_get_json_when_method_is_post_then_retried_as_a_read(wire):
+    replies = iter([httpx.Response(503), httpx.Response(200, json={"ok": 1})])
+    wire.handler = lambda request: next(replies)
+    payload = {"key": "KEY", "job": "1"}
+    assert _http.get_json(URL, method="POST", json=payload) == {"ok": 1}
+    assert [json.loads(request.content) for request in wire.sent("POST")] == [payload, payload]
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(503, 3), (307, 1)])
+def test_get_json_when_post_read_fails_then_no_submission_warning_or_redirect(wire, status, attempts):
+    wire.handler = lambda request: httpx.Response(status, headers={"location": "https://cdn.test/"})
+    with pytest.raises(BackendError, match=f"HTTP {status}") as caught:
+        _http.get_json(URL, method="POST", json={"key": "SECRET"})
+    assert "accepted" not in str(caught.value)
+    assert len(wire.requests) == attempts
+
+
 @pytest.mark.parametrize(
     ("handler", "attempts"),
     [
@@ -88,3 +132,18 @@ def test_poll_when_done_or_out_of_time():
     looks = []
     assert _http.poll(lambda: looks.append(1), timeout=0) is None
     assert len(looks) == 1, "timeout=0 still looks once"
+
+
+@pytest.mark.parametrize("handler", [fail_with(httpx.ReadError("offline")), lambda request: httpx.Response(503)])
+def test_poll_when_reads_fail_then_none(wire, handler):
+    wire.handler = handler
+    assert _http.poll(lambda: _http.get_json(URL), timeout=60) is None
+    assert len(wire.requests) == 3
+
+
+@pytest.mark.parametrize("status", [401, 404])
+def test_poll_when_permanently_refused_then_backend_error(wire, status):
+    wire.handler = lambda request: httpx.Response(status)
+    with pytest.raises(BackendError, match=f"HTTP {status}"):
+        _http.poll(lambda: _http.get_json(URL), timeout=60)
+    assert len(wire.requests) == 1

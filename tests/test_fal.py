@@ -10,10 +10,12 @@ from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
+from loguru import logger
 from PIL import Image
 
 from tests.conftest import PNG, real_png
 from twat_genai import BackendError, generate, query
+from twat_genai.backends import _http, _io
 from twat_genai.backends.fal import canvas, jobs, loras
 
 CDN = "https://cdn.test"
@@ -55,6 +57,16 @@ def queue(wire, monkeypatch) -> Queue:
 
 
 @pytest.fixture
+def warnings():
+    messages = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
+@pytest.fixture
 def uploads(monkeypatch) -> list[tuple[bytes, str]]:
     """Replace the SDK and record what would be uploaded."""
     sent: list[tuple[bytes, str]] = []
@@ -88,6 +100,18 @@ def test_t2i_when_done_then_saved(queue, tmp_path):
     assert result.raw["images"][0]["url"] == f"{CDN}/1.png"
 
 
+def test_t2i_when_done_then_raw_names_the_job(queue):
+    result = generate("t2i", "a cat", backend="fal", seed=5)
+    assert result.raw["job_ids"] == ["t2i:fal-ai/flux-lora/r1"]
+    assert (result.raw["endpoint"], result.raw["payload"]) == queue.payloads[0]
+
+
+def test_t2i_when_payload_has_numeric_keys_then_id_survives(queue):
+    result = generate("t2i", "cat", backend="fal", weights={0: 0.1}, wait=False)
+    assert result.job_id == "t2i:fal-ai/flux-lora/r1"
+    assert result.raw["payload"]["weights"] == {0: 0.1}
+
+
 def test_t2i_when_preset_size_then_passed_through(queue):
     generate("t2i", "a", backend="fal", size="square_hd")
     assert queue.payloads[0][1]["image_size"] == "square_hd"
@@ -108,18 +132,97 @@ def test_t2i_when_expand_then_one_job_and_file_per_prompt(queue):
 
 def test_t2i_when_not_waiting_then_job_id_can_be_queried(queue, tmp_path):
     result = generate("t2i", "{a,b}", backend="fal", expand=True, wait=False)
-    assert result.job_id == "fal-ai/flux-lora/r1,fal-ai/flux-lora/r2"
+    assert result.job_id == "t2i:fal-ai/flux-lora/r1,t2i:fal-ai/flux-lora/r2"
     queue.states[2] = {"status": "IN_PROGRESS"}
     partial = query("fal", result.job_id)
-    assert (partial.operation, partial.urls, partial.job_id) == ("t2i", (f"{CDN}/1.png",), "fal-ai/flux-lora/r2")
-    assert partial.files == ()
-    assert list(tmp_path.iterdir()) == []
+    assert (partial.operation, partial.urls, partial.job_id) == ("t2i", (f"{CDN}/1.png",), "t2i:fal-ai/flux-lora/r2")
+    assert partial.files == (tmp_path / "fal-r1.png",)
+    assert partial.files[0].read_bytes() == PNG
+
+
+def test_query_when_full_endpoint_then_operation_survives(queue):
+    result = generate("t2i", "a", backend="fal", model="fal-ai/flux-pro/v1.1", wait=False)
+    assert query("fal", result.job_id).operation == "t2i"
+
+
+def test_query_when_result_is_a_data_uri_then_saved(queue, wire, tmp_path):
+    uri = _io.make_data_uri(PNG, "image/png")
+    wire.handler = lambda req: (
+        queue(req) if req.url.path.endswith("/status") else httpx.Response(200, json={"image": uri})
+    )
+    result = query("fal", "fal-ai/flux-lora/r1", output=tmp_path / "custom")
+    assert result.files == (tmp_path / "custom" / "fal-r1.png",)
+    assert result.files[0].read_bytes() == PNG
+    assert result.urls == () and not wire.sent("POST")
+
+
+def test_query_when_one_answer_is_unrecognised_then_report_it_and_save_others(queue, wire, tmp_path):
+    wire.handler = lambda req: (
+        httpx.Response(200, json={"result": {"media": "https://cdn/lost.png"}})
+        if req.url.path.endswith("/requests/r1")
+        else queue(req)
+    )
+    with pytest.raises(BackendError, match=r"r1.*https://cdn/lost\.png") as caught:
+        query("fal", "t2i:fal-ai/flux-lora/r1,t2i:fal-ai/flux-lora/r2")
+    assert "Saved" in str(caught.value)
+    assert [file.read_bytes() for file in tmp_path.iterdir()] == [PNG]
+
+
+def test_query_when_only_result_is_unreadable_then_id_is_reported_once(queue, wire):
+    wire.handler = lambda req: queue(req) if req.url.path.endswith("/status") else httpx.Response(200, json={})
+    with pytest.raises(BackendError, match="no media") as caught:
+        query("fal", "t2i:fal-ai/flux-lora/r1")
+    assert str(caught.value).count("t2i:fal-ai/flux-lora/r1") == 1
+
+
+def test_query_when_still_running_then_no_files(queue, wire, tmp_path):
+    queue.states[1] = {"status": "IN_QUEUE"}
+    result = query("fal", "fal-ai/flux-lora/r1")
+    assert result.job_id == "t2i:fal-ai/flux-lora/r1"
+    assert result.files == () and not list(tmp_path.iterdir())
+    assert len(wire.requests) == 1
+
+
+def test_query_when_output_exists_then_refused(queue, wire, tmp_path):
+    path = tmp_path / "keep.png"
+    path.write_bytes(b"keep")
+    with pytest.raises(BackendError, match="Output exists"):
+        query("fal", "fal-ai/flux-lora/r1", output=path)
+    assert not wire.requests and path.read_bytes() == b"keep"
+    assert query("fal", "fal-ai/flux-lora/r1", output=path, overwrite=True).files == (path,)
+    assert path.read_bytes() == PNG and not wire.sent("POST")
 
 
 def test_t2i_when_time_runs_out_then_job_id_is_returned(queue):
     queue.states[1] = {"status": "IN_QUEUE"}
     result = generate("t2i", "a", backend="fal", timeout=0)
-    assert (result.files, result.job_id) == ((), "fal-ai/flux-lora/r1")
+    assert (result.files, result.job_id) == ((), "t2i:fal-ai/flux-lora/r1")
+
+
+def test_t2i_when_polling_is_down_then_job_id_is_returned(queue, wire, warnings):
+    wire.handler = lambda req: queue(req) if req.method == "POST" else httpx.Response(503, text="maintenance")
+    result = generate("t2i", "a", backend="fal")
+    assert (result.files, result.job_id) == ((), "t2i:fal-ai/flux-lora/r1")
+    assert len(wire.sent("GET")) == 3 and len(wire.sent("POST")) == 1
+    assert "503" in "".join(warnings)
+
+
+def test_query_when_provider_is_down_then_backend_error(queue, wire):
+    wire.handler = lambda req: httpx.Response(503, text="maintenance")
+    with pytest.raises(BackendError, match="503"):
+        query("fal", "fal-ai/flux-lora/r1")
+    assert len(wire.sent("GET")) == 3 and not wire.sent("POST")
+
+
+def test_t2i_when_interrupted_then_job_ids_are_logged(queue, warnings, monkeypatch):
+    def interrupt(seconds):
+        raise KeyboardInterrupt
+
+    queue.states[1] = {"status": "IN_QUEUE"}
+    monkeypatch.setattr(_http, "sleep", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        generate("t2i", "{a,b}", backend="fal", expand=True)
+    assert "t2i:fal-ai/flux-lora/r1,t2i:fal-ai/flux-lora/r2" in "".join(warnings)
 
 
 @pytest.mark.parametrize("timeout", ["soon", -1, float("nan"), None, [1]])
@@ -169,11 +272,12 @@ def test_i2i_when_sdk_is_missing_then_extra_is_named_and_nothing_submitted(queue
 
 def test_i2i_when_upload_fails_then_nothing_submitted(queue, monkeypatch, png_file):
     def broken(key):
-        raise OSError("disk")
+        raise OSError(f"disk {key}")
 
     monkeypatch.setitem(sys.modules, "fal_client", SimpleNamespace(SyncClient=broken))
-    with pytest.raises(BackendError, match="nothing was submitted: disk"):
+    with pytest.raises(BackendError, match="nothing was submitted: disk") as caught:
         generate("i2i", "a", backend="fal", images=png_file)
+    assert "f-key" not in str(caught.value)
     assert queue.payloads == []
 
 
@@ -234,6 +338,7 @@ def test_outpaint_bria_when_border_then_seam_is_repainted(queue, uploads, photo)
     assert endpoint == "fal-ai/bria/genfill"
     assert payload == {"prompt": "beach", "image_url": f"{CDN}/1.png", "mask_url": f"{CDN}/upload-2"}
     assert result.urls == (f"{CDN}/2.png",)
+    assert result.raw["seams"] == [{"job_id": "i2i:fal-ai/bria/genfill/r2", "endpoint": endpoint, "payload": payload}]
 
 
 def test_outpaint_bria_when_seam_job_fails_then_plain_outpaint_is_kept(queue, uploads, photo):
@@ -243,6 +348,19 @@ def test_outpaint_bria_when_seam_job_fails_then_plain_outpaint_is_kept(queue, up
     queue.refuse_after = 3
     result = generate("i2i", "sea", backend="fal", images=photo, model="outpaint-bria", size="200x100", border=10)
     assert result.urls == (f"{CDN}/3.png",)
+
+
+def test_outpaint_bria_when_seam_answer_lost_then_warning_is_accurate(queue, wire, uploads, photo, warnings):
+    def respond(request):
+        if request.method == "POST" and request.url.path.endswith("/genfill"):
+            raise httpx.ReadTimeout("lost answer")
+        return queue(request)
+
+    wire.handler = respond
+    result = generate("i2i", "beach", backend="fal", images=photo, model="outpaint-bria", size="200x100", border=10)
+    assert result.urls == (f"{CDN}/1.png",) and len(wire.sent("POST")) == 2
+    message = "".join(warnings)
+    assert "may have been accepted" in message and "not submitted" not in message
 
 
 def test_outpaint_bria_when_border_without_waiting_then_refused(queue, uploads, photo):
@@ -303,9 +421,15 @@ def test_job_url_when_sub_path_or_namespace():
 
 
 def test_query_when_malformed_then_backend_error(queue):
-    for bad in ("", "42", "fal-ai/flux-lora/r1,"):
+    for bad in ("", "42", "fal-ai/flux-lora/r1,", "unknown:fal-ai/flux-lora/r1"):
         with pytest.raises(BackendError, match="Not a fal job ID"):
             query("fal", bad)
+
+
+def test_query_when_different_operations_then_rejected_before_fetch(queue, wire):
+    with pytest.raises(BackendError, match="one operation"):
+        query("fal", "t2i:fal-ai/flux-lora/r1,i2i:fal-ai/flux-lora/image-to-image/r2")
+    assert not wire.requests
 
 
 # --- LoRA ---

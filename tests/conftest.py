@@ -1,20 +1,17 @@
 # this_file: tests/conftest.py
-"""Offline fixtures: no test can open a connection, wait, or see a real API key.
-
-They cannot stop a child process: a test for a backend that runs a CLI must replace the
-function that starts it.
-"""
+"""Offline fixtures isolate tests from the network, child processes and real keys."""
 
 from __future__ import annotations
 
 import socket
+import sys
 from collections.abc import Callable
 from io import BytesIO
 
 import httpx
 import pytest
 
-from twat_genai.backends import _http
+from twat_genai.backends import _http, _secrets
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 4
 KEYS = (
@@ -34,6 +31,7 @@ class Wire:
     """Routes backend HTTP to ``handler`` and records every request."""
 
     def __init__(self) -> None:
+        self.allowed_cli: list[str] | None = None
         self.requests: list[httpx.Request] = []
         self.handler: Handler | None = None
 
@@ -52,10 +50,37 @@ def _refuse(self: socket.socket, address: object) -> None:
     raise AssertionError(f"Test tried to connect to {address}")
 
 
+# Audit events also cover launchers imported before the fixture patches anything.
+_active: Wire | None = None
+_LAUNCH = {
+    "subprocess.Popen",
+    "os.system",
+    "os.posix_spawn",
+    "os.spawn",
+    "os.exec",
+    "os.fork",
+    "os.forkpty",
+    "_winapi.CreateProcess",
+}
+
+
+def _guard_child(event: str, args: tuple[object, ...]) -> None:
+    if _active is None or event not in _LAUNCH:
+        return
+    if event == "subprocess.Popen" and args[0] == sys.executable and args[1] == _active.allowed_cli:
+        return
+    raise AssertionError(f"Test tried to start a child process via {event}; mock the launcher")
+
+
+sys.addaudithook(_guard_child)
+
+
 @pytest.fixture(autouse=True)
 def wire(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Wire:
     """Isolate each test from the network, the clock, real keys and the working directory."""
+    _secrets.SECRETS.clear()
     recorder = Wire()
+    monkeypatch.setattr(sys.modules[__name__], "_active", recorder)
     transport = httpx.MockTransport(recorder)
     monkeypatch.setattr(_http, "new_client", lambda timeout: httpx.Client(transport=transport, follow_redirects=True))
     monkeypatch.setattr(_http, "sleep", lambda seconds: None)

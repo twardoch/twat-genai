@@ -24,9 +24,9 @@ def _validate(request: MediaRequest, backend: str) -> None:
     if request.operation in ("i2i", "i2v") and not request.images:
         msg = f"{request.operation} needs at least one input image"
         raise BackendError(msg)
-    if request.output and request.output.is_file() and not request.overwrite:
-        msg = f"Output exists: {request.output}. Choose another path or allow overwriting"
-        raise BackendError(msg)
+    from twat_genai.backends._io import validate_output
+
+    validate_output(request)
 
 
 def generate(
@@ -81,6 +81,10 @@ def list_models(backend: str) -> list[dict[str, Any]]:
     return get_backend(backend).models()
 
 
-def query(backend: str, job_id: str) -> MediaResult:
-    """Look up a job by the ``job_id`` of an earlier result. Writes no files."""
-    return get_backend(backend).query(job_id)
+def query(backend: str, job_id: str, *, output: str | Path | None = None, overwrite: bool = False) -> MediaResult:
+    """Look once without submitting. Save finished results or return the still-running job ID."""
+    from twat_genai.backends._output import check_existing
+
+    target = Path(output).expanduser() if output is not None else None
+    check_existing(target, overwrite)
+    return get_backend(backend).query(job_id, output=target, overwrite=overwrite)

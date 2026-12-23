@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
+from inspect import signature
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +41,43 @@ def _image_list(images: str | Iterable[Any] | None) -> list[str]:
     return [part.strip() for part in images.split(",") if part.strip()]
 
 
-def _boolean(value: Any) -> Any:
-    """Read ``true`` and ``false`` in any case. Fire knows only ``True`` and ``False``."""
-    return {"true": True, "false": False}.get(value.strip().lower(), value) if isinstance(value, str) else value
+def _boolean(value: str | bool) -> bool:
+    """Parse boolean flags before Fire can coerce other literals."""
+    if isinstance(value, bool):
+        return value
+    if value.lower() not in ("true", "false"):
+        msg = f"Expected true or false, got {value!r}"
+        raise BackendError(msg)
+    return value.lower() == "true"
 
 
-@SetParseFns(operation=str, prompt=str, prompt_file=str, backend=str, model=str, output=str)
+def _params(value: str) -> dict[str, Any]:
+    """Keep JSON types and prevent backend options from overriding the CLI."""
+    try:
+        params = json.loads(value)
+    except ValueError:
+        params = None
+    if not isinstance(params, dict):
+        msg = "--params expects a JSON object"
+        raise BackendError(msg)
+    if reserved := params.keys() & signature(_generate).parameters.keys():
+        msg = f"Use CLI flags for {', '.join(sorted(reserved))} outside --params"
+        raise BackendError(msg)
+    return params
+
+
+@SetParseFns(
+    operation=str,
+    prompt=str,
+    prompt_file=str,
+    backend=str,
+    model=str,
+    output=str,
+    overwrite=_boolean,
+    dry_run=_boolean,
+    verbose=_boolean,
+    params=_params,
+)
 def _generate(
     operation: Operation,
     prompt: str | None = None,
@@ -57,11 +89,9 @@ def _generate(
     overwrite: bool = False,
     dry_run: bool = False,
     verbose: bool = False,
-    **params: Any,
+    params: dict[str, Any] | None = None,
 ) -> None:
     """Generate images or video and print the result as JSON.
-
-    Any other --flag goes to the backend, for example --size=1024x768 or --lora=NAME.
 
     Args:
         operation: t2i, i2i, t2v or i2v.
@@ -74,10 +104,11 @@ def _generate(
         overwrite: Replace an existing output file.
         dry_run: Print the payload without submitting anything.
         verbose: Log debug messages to stderr.
+        params: Backend options as a JSON object, e.g. '{"size":"1024x768","seed":7}'.
     """
     from twat_genai.backends._io import combine_prompt
 
-    _set_log_level("DEBUG" if _boolean(verbose) else "WARNING")
+    _set_log_level("DEBUG" if verbose else "WARNING")
     if not backend:
         names = ", ".join(entry["name"] for entry in list_backends(operation))
         msg = f"Choose a --backend for {operation}: {names}"
@@ -89,9 +120,9 @@ def _generate(
         images=_image_list(images),
         model=model,
         output=output,
-        overwrite=_boolean(overwrite),
-        dry_run=_boolean(dry_run),
-        **{name: _boolean(value) for name, value in params.items()},
+        overwrite=overwrite,
+        dry_run=dry_run,
+        **(params or {}),
     )
     _print_result(result)
 
@@ -107,10 +138,10 @@ def _models(backend: str) -> None:
     _print_json(api.list_models(backend))
 
 
-@SetParseFns(backend=str, job_id=str)
-def _query(backend: str, job_id: str) -> None:
-    """Look up a job that `generate` left running and print its state and URLs."""
-    _print_result(api.query(backend, job_id))
+@SetParseFns(backend=str, job_id=str, output=str, overwrite=_boolean)
+def _query(backend: str, job_id: str, output: str | None = None, overwrite: bool = False) -> None:
+    """Look up a job once and save completed media with the same options as generate."""
+    _print_result(api.query(backend, job_id, output=output, overwrite=overwrite))
 
 
 def _version() -> None:
@@ -134,19 +165,39 @@ def _set_log_level(level: str) -> None:
     logger.add(sys.stderr, level=level)
 
 
-def _run(component: object, name: str) -> None:
-    """Run Fire, printing backend errors on stderr with exit code 1.
+def _check_flags(command: Callable[..., None], args: list[str]) -> None:
+    """Fire can call a function before complaining about unused flags."""
+    flags = set(signature(command).parameters)
+    for arg in args:
+        if not arg.startswith("--") and not (arg.startswith("-") and arg[1:2].isalpha()):
+            continue
+        flag = arg.partition("=")[0]
+        key = flag.removeprefix("--").replace("-", "_")
+        if key not in flags:
+            msg = f"Unknown or repeated option {flag}"
+            if command is _generate:
+                msg += ". Pass backend options through --params as a JSON object"
+            raise BackendError(msg)
+        flags.remove(key)
 
-    ``--help`` moves behind ``--``: otherwise ``generate`` would take it for a backend
-    param and submit a paid job.
-    """
+
+def _run(component: object, name: str) -> None:
+    """Run Fire, printing backend errors on stderr with exit code 1."""
     args = sys.argv[1:]
-    own = args[: args.index("--")] if "--" in args else args
-    if "--help" in own or "-h" in own:
-        verb = own[:1] if isinstance(component, dict) and own[0] in component else []
-        args = [*verb, "--", "--help"]
     _set_log_level("WARNING")
     try:
+        command = component.get(args[0]) if isinstance(component, dict) and args else component
+        if "--help" in args or "-h" in args:
+            verb = args[:1] if isinstance(component, dict) and args[0] in component else []
+            args = [*verb, "--", "--help"]
+        elif command is None:
+            msg = f"Unknown command {args[0]!r}"
+            raise BackendError(msg)
+        elif "-" in args:
+            msg = "The Fire separator '-' can hide command options and is not supported"
+            raise BackendError(msg)
+        elif command is _generate or command is _query:
+            _check_flags(command, args)
         fire.Fire(component, command=args, name=name)
     except BackendError as err:
         print(f"Error: {err}", file=sys.stderr)
