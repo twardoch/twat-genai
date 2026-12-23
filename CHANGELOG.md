@@ -19,6 +19,8 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - Local generation uses offline runtimes, reports the exact download command for missing weights and stages images before publication. Offline tests cover argument forwarding, output protection, script metadata and wheel contents.
 - Account backends for Higgsfield, Kling, Magnific, HeyGen, Pika, Pollo, PixVerse, Runway and TobyFlow. Pika API has separate billing. Pollo also supports its native CLI.
 - `service SERVICE tools|schema|run` and `twat-genai-service` expose specialist MCP tools. A real run checks the schema and invokes the exact named tool once. Dry runs skip discovery and uploads.
+- When only part of an account job fails, the saved files are returned with `raw["failures"]` and the CLI exits with status 1. A batch keeps the ID of every job without a final answer. `service ... run` prints the reply, then exits with status 1 if the job failed.
+- Email addresses in `email` fields, and credentials such as `accessToken`, are hidden in printed replies and errors. Paging tokens stay visible.
 - Resumable account jobs retain their operation and retrieval settings. Polling timeouts return an ID for unfinished work. Download errors report the ID for recovery with `query`.
 - `generate()`, `list_models()`, `query()`, `list_backends()` and `get_backend()`, with `MediaRequest`, `MediaResult` and `BackendError`. Importing the package loads no backend and no provider SDK.
 - CLI verbs `generate OPERATION`, `backends`, `models BACKEND`, `query BACKEND JOB_ID` and `version`, each also a `twat-genai-VERB` script. Results are printed as JSON.

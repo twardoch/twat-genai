@@ -24,6 +24,7 @@ def service(
 ) -> None:
     """List tools, inspect schema TOOL, or run an exact TOOL once (may spend credits)."""
     from twat_genai.backends import _mcp
+    from twat_genai.backends._mcp_results import COMPLETED, states_of
     from twat_genai.backends._secrets import compact
 
     if service not in SERVICES:
@@ -38,6 +39,7 @@ def service(
             check_output(save_response)
         except FileExistsError:
             raise FileExistsError(conflict) from None
+    failed = False
     exe = "mcx-" + service
     result: object
     if action == "tools" and tool is None:
@@ -57,6 +59,9 @@ def service(
         else:
             args = _mcp.checked(exe, _mcp.schema(exe, tool, exact=True), values)
             result = _mcp.run(args, kind="result", timeout=timeout, paid=True)
+            failed = "command_error" in result or any(
+                state.outcome == "failed" for state in states_of(result, COMPLETED)
+            )
     else:
         msg = "Use tools, schema TOOL or run TOOL"
         raise BackendError(msg)
@@ -68,3 +73,6 @@ def service(
                 temp.write_text(output + "\n", encoding="utf-8")
         except FileExistsError:
             raise FileExistsError(conflict) from None
+    if failed:
+        msg = f"{service} {tool} failed. The printed reply has the reason and any job ID"
+        raise BackendError(msg)

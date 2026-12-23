@@ -209,10 +209,10 @@ def test_partial_batch_saves_and_reports_failure(
     assert [str(r.url) for r in wire.requests] == [URL]
 
 
-def test_kling_partial_warns(child: Mock, warnings: list[str]) -> None:
+def test_kling_partial_reports_failure(child: Mock) -> None:
     child.return_value = reply({"ok": True, "body": {"status": "partial_completed", "works": [{"url": URL}]}})
-    assert query("kling", "t2i:42").urls == (URL,)
-    assert "partial" in "".join(warnings)
+    result = query("kling", "t2i:1")
+    assert result.files and "partially" in str(result.raw["failures"])
 
 
 @pytest.mark.parametrize(("name", "expected"), [("higgsfield", 300), ("pollo-cli", 300), ("heygen", 120)])

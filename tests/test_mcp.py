@@ -204,7 +204,8 @@ def test_service_nonzero_after_submission_shows_id_once(child, capsys):
         answer([{"name": "create", "parameters": []}]),
         subprocess.CompletedProcess([], 1, '{"job_id":"abc"}', "failure"),
     ]
-    service("pika", "run", "create")
+    with pytest.raises(BackendError, match="create failed"):
+        service("pika", "run", "create")
     assert json.loads(capsys.readouterr().out) == {"job_id": "abc", "command_error": "failure"}
     assert child.call_count == 2
 

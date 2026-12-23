@@ -108,7 +108,8 @@ def test_service_writes_mixed_result_once(child: Mock) -> None:
     paid = {**ACCEPTED, "results": [FAILED, DONE]}
     child.side_effect = [reply([{"name": tool, "parameters": [{"name": "prompt"}]}]), reply(paid)]
     path = Path("result.json")
-    service("magnific", "run", tool, '{"prompt":"cat"}', save_response=path)
+    with pytest.raises(BackendError, match="failed"):
+        service("magnific", "run", tool, '{"prompt":"cat"}', save_response=path)
     assert json.loads(path.read_text()) == paid
     assert child.call_count == 2
 

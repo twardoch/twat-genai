@@ -17,6 +17,9 @@ SIGNED_OUT = re.compile(
     re.I,
 )
 REFUSAL = re.compile(r"\b(?:error|failed|failure|denied|refused|rejected|insufficient credits)\b", re.I)
+# File names and links are not verdicts, and neither is text the caller wrote.
+NAME = re.compile(r"\S+\.\w{2,5}|https?://\S+", re.I)
+DESCRIPTIVE = re.compile(r"[\w-]*(?:prompt|caption|name|title|description|path|url|label|alt|tags?)", re.I)
 FAILED = FAILED_STATES | {"fail", "refused"}
 COMPLETED = frozenset({"done", "completed", "succeed", "succeeded", "success", "partial_completed"})
 BATCH_FIELDS = ("generations", "results", "images", "data", "works", "outputs", "items", "jobs", "creations")
@@ -72,15 +75,17 @@ def _check(value: object, key: str = "") -> None:
         if value.get("type") == "text" and "text" not in value:
             raise BackendError(str(value))
         for field, item in selected(value).items():
-            _check(item, field)
+            if not (isinstance(item, (str, list)) and DESCRIPTIVE.fullmatch(field)):
+                _check(item, field)
     elif isinstance(value, list):
         for item in value:
             _check(item)
-    elif isinstance(value, str):
-        # A single word is a verdict only on its own: file names and links may contain "error".
-        match = REFUSAL.search if " " in value else REFUSAL.fullmatch
-        if SIGNED_OUT.search(value) or match(value.strip()):
-            raise BackendError(value)
+    elif (
+        isinstance(value, str)
+        and not NAME.fullmatch(value.strip())
+        and (SIGNED_OUT.search(value) or REFUSAL.search(value))
+    ):
+        raise BackendError(value)
 
 
 def _layers(envelope: Data, exe: str) -> Iterator[Data]:
@@ -113,7 +118,7 @@ def _layers(envelope: Data, exe: str) -> Iterator[Data]:
         except ValueError:
             if exe == "mcx-higgsfield" and (ids := re.findall(r"(?m)^- ([0-9a-fA-F-]{36})\b", text)):
                 yield {"job_ids": ids}
-            elif SIGNED_OUT.search(text) or REFUSAL.match(text.lstrip()):
+            elif not NAME.fullmatch(text.strip()) and (SIGNED_OUT.search(text) or REFUSAL.match(text.lstrip())):
                 yield {"error": text}
             else:
                 yield {"content": [text]}
@@ -184,10 +189,10 @@ def job_ids(data: Data, *, fallback: bool = True) -> list[str]:
             return ids
     for key in (*JOB_GROUPS, "items"):
         value = data.get(key)
-        children = value if isinstance(value, list) else [value]
-        ids = [job for row in children if isinstance(row, dict) for job in job_ids(row, fallback=fallback)]
-        if ids:
-            return ids
+        children = [row for row in (value if isinstance(value, list) else [value]) if isinstance(row, dict)]
+        if any(job_ids(row, fallback=fallback) for row in children):
+            # One explicit handle must not hide a sibling job that only has a generic id.
+            return [job for row in children for job in job_ids(row, fallback=fallback or "status" in row)]
     if fallback:
         for key in ("image_id", "id"):
             value = data.get(key)
@@ -201,15 +206,18 @@ def media(data: Data) -> list[str]:
     if isinstance(data.get("rawUrl"), str) and _io.is_url(data["rawUrl"]):
         return [data["rawUrl"]]
     result = []
+    failed = False
     fields = ("output", "result", "videos", "files", "urls", "media", "output_url", "outputUrl", "imageUrl", "videoUrl")
     for key in (*BATCH_FIELDS, *fields):
         value = data.get(key)
         for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, dict):
+            if isinstance(item, dict) and refused(item):
+                failed = True
+            elif isinstance(item, dict):
                 result.extend(media(item))
             elif isinstance(item, str) and _io.is_url(item):
                 result.append(item)
-    return list(dict.fromkeys(result or _io.media_items(data)))
+    return list(dict.fromkeys(result if result or failed else _io.media_items(data)))
 
 
 class Status(NamedTuple):

@@ -72,10 +72,12 @@ def image(request: MediaRequest, params: Data, refs: list[str], count: int) -> l
 
 def tiles(data: Data, size: str, profile: str | None) -> list[str]:
     result = []
-    for row in data.get("items", []):
-        if not isinstance(row, dict) or not row.get("id") or not row.get("project"):
-            continue
-        meta = urlencode({"project": row["project"], "size": size, **({"profile": profile} if profile else {})})
+    rows = [row for row in data.get("items", []) if isinstance(row, dict) and row.get("id")]
+    project = next((row["project"] for row in rows if row.get("project")), "")
+    for row in rows:
+        meta = urlencode(
+            {"project": row.get("project") or project, "size": size, **({"profile": profile} if profile else {})}
+        )
         result.append(f"oc:{quote(str(row['id']), safe='')}?{meta}")
     return result
 

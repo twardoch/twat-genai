@@ -26,6 +26,8 @@ def _states(backend: CLIBackend, reply: Data, job: str) -> list[Status]:
     rows = [s for s in states if s.position]
     if backend.batch_status and rows and reply.get("allTerminal") and len(rows) != len(job.split(",")):
         states.append(Status("failed", "incomplete", {"received": len(rows)}))
+    elif backend.batch_status and rows and len(rows) < len(job.split(",")):
+        states.append(Status("running", "incomplete", {"received": len(rows)}))
     if reply.get("allTerminal") is False and not any(s.outcome == "running" for s in states):
         states.append(Status("running", "running", reply))
         states = [s for s in states if s.outcome != "unreadable"]
@@ -68,15 +70,24 @@ def _wait(backend: CLIBackend, ids: list[str], op: Operation, timeout: float) ->
 def _unfinished(job: str, states: list[Status]) -> list[str]:
     """Narrow a batch only when its rows identify the finished jobs."""
     parts = job.split(",")
+    rows = _by_job(parts, states)
+    return [key for key in parts if key not in rows or rows[key].outcome != "completed"] or parts
+
+
+def _by_job(parts: list[str], states: list[Status]) -> dict[str, Status]:
+    """Match rows by ID, then by position if the reply has one row for each job."""
     rows = [s for s in states if s.position]
-    if len(parts) == 1 or len(rows) != len(parts):
-        return parts
-    done = {
-        next((candidate for candidate in job_ids(row.body) if candidate in parts), key)
-        for key, row in zip(parts, rows, strict=True)
-        if row.outcome == "completed"
-    }
-    return [key for key in parts if key not in done] or parts
+    named: dict[str, Status] = {}
+    unnamed = []
+    for row in rows:
+        key = next((candidate for candidate in job_ids(row.body) if candidate in parts), None)
+        if key is None:
+            unnamed.append(row)
+        elif key not in named or row.outcome != "completed":
+            named[key] = row
+    if len(rows) == len(parts):
+        named.update(zip([key for key in parts if key not in named], unnamed, strict=False))
+    return named
 
 
 def collect(
@@ -88,7 +99,13 @@ def collect(
     initial = _states(backend, data, job_key)
     use_initial = not token or timeout is None or any(s.outcome in ("failed", "completed") for s in initial)
     if use_initial:
-        answers = {job_key: initial}
+        rows = _by_job(ids, initial) if len(ids) > 1 else {}
+        complete = len(rows) == len(ids) == len(initial)
+        answers = {job: [row._replace(position=None)] for job, row in rows.items()} if complete else {job_key: initial}
+        # A finished reply needs no second look if it is one report and covers every job.
+        settled = (
+            "reports" not in data and any(s.outcome == "completed" for s in initial) and (len(ids) < 2 or complete)
+        )
     else:
         answers = _wait(backend, [job_key] if backend.batch_status else ids, op, timeout)
         jobs = {
@@ -103,7 +120,7 @@ def collect(
     pending = []
     for job, states in answers.items():
         fresh: dict[str, str | Path] = {}
-        resume = use_initial and bool(token)
+        resume = use_initial and bool(token) and not settled
         for state in states:
             label = f"{job} item {state.position}" if state.position else job or backend.name
             if state.outcome == "failed":
@@ -117,6 +134,7 @@ def collect(
             try:
                 items = backend.items(state.body, job, op)
                 if not items:
+                    resume = resume or (use_initial and bool(token))
                     failures.append(f"No media for {label}: {compact(state.body)}")
                 for item in items:
                     identity = state.body.get("id") or state.body.get("identifier")
@@ -126,6 +144,7 @@ def collect(
                 resume = True
                 waiting.append("unreadable")
             except (BackendError, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError) as exc:
+                resume = resume or (use_initial and bool(token))
                 failures.append(f"{label}: {exc}")
         files_to_save.extend(item for key, item in fresh.items() if key not in saved)
         if resume and job:

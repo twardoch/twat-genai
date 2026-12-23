@@ -278,7 +278,9 @@ class TobyFlowBackend(CLIBackend):
         if job.startswith("oc:"):
             if "received" in meta:
                 self._failures.append(f"Received {meta['received']} of {count} Flow images")
-            return [_flow.download(key[3:], meta["size"], meta["project"], self._staging_folder(), meta.get("profile"))]
+            return [
+                _flow.download(key[3:], meta["size"], meta.get("project"), self._staging_folder(), meta.get("profile"))
+            ]
         ids = _flow.item_ids(data)
         if direct and not ids and not data.get("delivery_status"):
             if len(direct) < count:

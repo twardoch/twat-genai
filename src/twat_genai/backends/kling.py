@@ -3,8 +3,6 @@
 
 from pathlib import Path
 
-from loguru import logger
-
 from twat_genai.backends._mcp import CLIBackend, Data, run
 from twat_genai.backends._mcp_results import selected
 from twat_genai.backends._secrets import compact, is_url
@@ -118,7 +116,7 @@ class KlingBackend(CLIBackend):
 
     def items(self, data: Data, job: str, operation: Operation) -> list[str | Path]:  # noqa: ARG002
         if str(data.get("status", "")).lower() == "partial_completed":
-            logger.warning("Kling only partially completed this generation")
+            self._failures.append("Kling only partially completed this generation")
         works = data.get("works", [data])
         if job.startswith("clean:"):
             urls = [work.get("urlWithoutWatermark") or work.get("url_without_watermark") for work in works]
