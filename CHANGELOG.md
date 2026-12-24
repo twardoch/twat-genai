@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-12-24
+
+### Documentation
+
+- The code is the same as in the previous version.
+- `AGENTS.md` describes the layout, rules, checks and release of this package.
+- Finished and outdated entries are gone from the planning files.
+
 ## [3.0.2] - 2026-12-23
 
 ### Fixed
@@ -125,7 +133,7 @@ One interface now covers every backend. The Python API, the CLI verbs and the pa
 - Implicit `.env` loading. Export the keys, or run `uv run --env-file .env twat-genai …`.
 - Direct dependency on `fire` and dependencies `twat-image`, `twat-fs`, `numpy`, `pydantic`, `requests`, `tqdm`, `rich`, `webcolors` and `dotenv`.
 
-## [Unreleased]
+## Before 3.0.0
 
 ### Added
 
